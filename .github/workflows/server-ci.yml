@@ -1,0 +1,56 @@
+name: TTR R16C.3 - verifica e prepara server
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: ttr-r16c3-server-build
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verifica pacchetto ed estrai
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "0cc79dcd9e5704110414d54be603d7d90f8a435c749c2ccd000e63d408adc5af  r16c3-server.zip" | sha256sum -c -
+          unzip -tq r16c3-server.zip
+          mkdir -p "$RUNNER_TEMP/ttr-server"
+          unzip -q r16c3-server.zip -d "$RUNNER_TEMP/ttr-server"
+          test "$(cat "$RUNNER_TEMP/ttr-server/engine/version.txt")" = 'R16C.3-FIX20-engine'
+      - name: Test server
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/ttr-server"
+          npm test
+      - name: Prepara ramo deploy-r16c3
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="$RUNNER_TEMP/ttr-deploy"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if git show-ref --verify --quiet refs/remotes/origin/deploy-r16c3; then
+            git worktree add --detach "$target" refs/remotes/origin/deploy-r16c3
+            git -C "$target" rm -r --ignore-unmatch .
+          else
+            git worktree add --detach "$target" HEAD
+            git -C "$target" switch --orphan "ttr-r16c3-build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          fi
+          cp -a "$RUNNER_TEMP/ttr-server/." "$target/"
+          git -C "$target" add -A
+          if git -C "$target" diff --cached --quiet; then
+            echo 'Nessuna modifica da pubblicare.'
+          else
+            git -C "$target" commit -m 'TTR R16C.3 - server verificato'
+            git -C "$target" push origin HEAD:refs/heads/deploy-r16c3
+          fi
