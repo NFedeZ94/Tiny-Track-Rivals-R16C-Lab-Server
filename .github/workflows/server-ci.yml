@@ -1,10 +1,10 @@
-name: TTR R16C.3 - verifica e prepara server
+name: TTR R16C.4 - verifica e prepara server
 on:
   workflow_dispatch:
 permissions:
   contents: write
 concurrency:
-  group: ttr-r16c3-server-build
+  group: ttr-r16c4-server-build
   cancel-in-progress: false
 jobs:
   build:
@@ -21,36 +21,36 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo "0cc79dcd9e5704110414d54be603d7d90f8a435c749c2ccd000e63d408adc5af  r16c3-server.zip" | sha256sum -c -
-          unzip -tq r16c3-server.zip
+          echo "ae1895ca0cbd5ef6936300b0cc2a78ce77e9a973b6aa1011fccbfae9d1041112  r16c4-server.zip" | sha256sum -c -
+          unzip -tq r16c4-server.zip
           mkdir -p "$RUNNER_TEMP/ttr-server"
-          unzip -q r16c3-server.zip -d "$RUNNER_TEMP/ttr-server"
-          test "$(cat "$RUNNER_TEMP/ttr-server/engine/version.txt")" = 'R16C.3-FIX20-engine'
+          unzip -q r16c4-server.zip -d "$RUNNER_TEMP/ttr-server"
+          test "$(cat "$RUNNER_TEMP/ttr-server/engine/version.txt")" = 'R16C.4-FIX22-engine'
       - name: Test server
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/ttr-server"
           npm test
-      - name: Prepara ramo deploy-r16c3
+      - name: Prepara ramo deploy-r16c4
         shell: bash
         run: |
           set -euo pipefail
           target="$RUNNER_TEMP/ttr-deploy"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          if git show-ref --verify --quiet refs/remotes/origin/deploy-r16c3; then
-            git worktree add --detach "$target" refs/remotes/origin/deploy-r16c3
+          if git show-ref --verify --quiet refs/remotes/origin/deploy-r16c4; then
+            git worktree add --detach "$target" refs/remotes/origin/deploy-r16c4
             git -C "$target" rm -r --ignore-unmatch .
           else
             git worktree add --detach "$target" HEAD
-            git -C "$target" switch --orphan "ttr-r16c3-build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            git -C "$target" switch --orphan "ttr-r16c4-build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           fi
           cp -a "$RUNNER_TEMP/ttr-server/." "$target/"
           git -C "$target" add -A
           if git -C "$target" diff --cached --quiet; then
             echo 'Nessuna modifica da pubblicare.'
           else
-            git -C "$target" commit -m 'TTR R16C.3 - server verificato'
-            git -C "$target" push origin HEAD:refs/heads/deploy-r16c3
+            git -C "$target" commit -m 'TTR R16C.4 - server verificato'
+            git -C "$target" push origin HEAD:refs/heads/deploy-r16c4
           fi
