@@ -1,4 +1,4 @@
-name: R22E-A - Stabilizzazione multiplayer server Altare
+name: R22E-B - Fluidita sterzo e sincronizzazione server Altare
 
 on:
   push:
@@ -228,6 +228,129 @@ jobs:
           test('authoritative telemetry and finite state on all twelve tracks',()=>{const f=makeFactory();for(const track of TRACKS){const s=f({track,capacity:4,members:[{slot:0,car:0},{slot:1,car:1}]});s.loaded();for(let i=0;i<100;i++){s.input(0,{gas:true,steer:i%40<10?.45:0});s.step(6);}const state=s.state();a.equal(state.tick,600);a.equal(state.cars.length,4);for(const c of state.cars)a([c.x,c.y,c.height,c.pc].every(Number.isFinite),track);a(Number.isFinite(state.contacts.impulses));a(state.contacts.events.length<=24);if(state.environment){a(Array.isArray(state.environment.log));const ids=state.environment.log.map(x=>x.seq);a(ids.every(Number.isSafeInteger));a.equal(new Set(ids).size,ids.length);}if(track==='market-rush')a(Array.isArray(state.marketEvents));}});
           R22E_TEST_SERVER
 
+      - name: Applica R22E-B sopra la base R22E-A verificata
+        working-directory: ${{ runner.temp }}/r22c1
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in server.js engine.cjs engine/manifest.json engine/js/09d-race-collision-logic.js engine/js/27c-garden-engine-adapter.js engine/js/19-environment-events.js engine/js/06-game-legacy.js engine/js/16b-desk-drift-rules.js; do
+            mkdir -p "$(dirname "$RUNNER_TEMP/r22eb-baseline/$f")"
+            cp "$f" "$RUNNER_TEMP/r22eb-baseline/$f"
+          done
+          python3 - server . <<'R22EB_PATCH'
+          from pathlib import Path
+          import sys,json,hashlib
+          mode,root=sys.argv[1:];root=Path(root)
+          def edit(file,pairs):
+           p=root/file;s=p.read_text()
+           for a,b in pairs:
+            assert s.count(a)==1,(file,a[:150],s.count(a));s=s.replace(a,b,1)
+           p.write_text(s)
+          if mode=='client':
+           edit('js/21-online-netcode.js',[
+           ('return {x:l.x+vx*dt,y:l.y+vy*dt,a:l.a,s:l.s,visual:l.visual};}', 'const yaw=span>0&&span<=.15?clamp(angle(l.a,prev.a)/span,-5,5):0;return {x:l.x+vx*dt,y:l.y+vy*dt,a:l.a+yaw*dt,s:l.s,visual:l.visual};}'),
+           ('out[k]=a[k]+(b[k]-a[k])*u;return out;', 'out[k]=a[k]+(k===\'wheelPhase\'?angle(b[k],a[k]):b[k]-a[k])*u;return out;'),
+           ('move=Math.min(alpha*mag,maxSpeed*elapsed);','move=Math.min(alpha*mag,(maxSpeed+clamp((mag-18)*3,0,320))*elapsed);'),
+           ('c.a-=clamp(c.a*alpha,-1.4*elapsed,1.4*elapsed);return c;', 'c.a=angle(c.a,0);const yawRate=clamp(2+Math.abs(c.a)*5,2,7);c.a-=clamp(c.a*(1-Math.exp(-elapsed*9)),-yawRate*elapsed,yawRate*elapsed);return c;'),
+           ('function replayLead(tick,previousMs,rtt,debt,near)', '''// Same time reference across prediction and authoritative interpolation. A late
+          // packet may require catching up, never revisiting an older rendered tick.
+          function localHorizon(previous,target,latest,dt,special=false){
+           if(!Number.isFinite(target))return previous??null;
+           const limit=latest+(special?35:100),desired=Math.min(target-(special?55:20),limit);
+           if(!Number.isFinite(previous))return desired;
+           if(previous<latest-180)return Math.max(previous,desired);
+           return Math.max(previous,Math.min(limit,previous+clamp(dt*1000,0,100)*(1+clamp((desired-previous)*.008,-.25,.25))));
+          }
+          function replayLead(tick,previousMs,rtt,debt,near)'''),
+           ('correctionLimit,nearWeight,groundPair','correctionLimit,localHorizon,nearWeight,groundPair')])
+           edit('js/06-game-legacy.js',[
+           ("d.gameplayRevision==='R22E-A'","d.gameplayRevision==='R22E-B'"),
+           ("wireRevision:'R22E-A'","wireRevision:'R22E-B',resyncs:n.resyncs||0,yawErrorP95:Net.quantile(n.yawErrors||[],.95),yawRateP95:Net.quantile(n.yawRates||[],.95),predictionSwitches:n.predictionSwitches||0"),
+           ('const TTR_NET={inputIntervalMs:100,snapshotIntervalMs:50};','const TTR_NET={inputIntervalMs:50,snapshotIntervalMs:50};'),
+           ('else if(now-onlineLastSend<TTR_NET.inputIntervalMs)return;', 'else if(sig===onlineLastInputSignature&&now-onlineLastSend<TTR_NET.inputIntervalMs)return;'),
+           ('n.server=state.server??n.server;', 'n.server=state.server?{...n.server,...state.server}:n.server;'),
+           ('c.netCameraRecovery=teleport;c.x=r.x;', 'c.netCameraRecovery=teleport;c.netPoseMs=null;c.netUnsafeUntil=0;c.x=r.x;'),
+           ('const visual={x:c.x,y:c.y,a:c.a};', 'const visual={x:c.x,y:c.y,a:c.a};const wasPredicted=!!c.netPrediction;'),
+           ('if(c===race.player&&onlineCanPredict(c)&&!onlineResumeUntil&&!onlineUnsafePrediction(r,state.cars)){', '''const unsafe=c===race.player&&(!onlineCanPredict(c)||onlineUnsafePrediction(r,state.cars));
+            if(unsafe)c.netUnsafeUntil=now+120;
+            if(c===race.player&&!unsafe&&now>=(c.netUnsafeUntil||0)&&!onlineResumeUntil){'''),
+           ('c.netPrediction?.ms??onlineTimeline.localPlay','c.netPoseMs??c.netPrediction?.ms??onlineTimeline.localPlay'),
+           ('c.netCorrection=first||teleport?{x:0,y:0,a:0}:Net.correction(visual,base);if(err>25)', '''c.netCorrection=first||teleport?{x:0,y:0,a:0}:Net.correction(visual,base);
+             if(!first&&!teleport&&!c.done){Net.append(n.yawErrors??=[],Math.abs(c.netCorrection.a)*180/Math.PI);if(err>160){n.resyncs=(n.resyncs||0)+1;onlineTrace('localResync',{error:+err.toFixed(2),phase:r.p});c.netCorrection={x:0,y:0,a:0};}}
+             if(err>25)'''),
+           ('}else {if(c===race.player&&c.netPrediction){c.netSpecialCorrection=null;c.netSpecialTarget=null;}c.netPrediction=null;c.netCorrection=null;}', '''}else {if(c===race.player&&c.netPrediction){c.netSpecialCorrection=null;c.netSpecialTarget=c.netPoseMs??null;}c.netPrediction=null;c.netCorrection=null;}
+            if(c===race.player&&wasPredicted!==!!c.netPrediction)n.predictionSwitches=(n.predictionSwitches||0)+1;'''),
+           ('if(c===race.player&&stale){onlineNetStats.staleFrames++;', 'if(c===race.player&&stale&&!c.done){onlineNetStats.staleFrames++;'),
+           ('goal=limit;let remain=Math.max(0,Math.min(dt,.10,(goal-p.ms)/1000));','goal=Math.min(limit,Math.max(p.ms,(localTarget??p.ms)));let remain=Math.max(0,Math.min(dt*1.25,.10,(goal-p.ms)/1000));'),
+           ('c.a=p.a+correction.a;c.netRender=', 'c.a=p.a+correction.a;c.netPoseMs=p.ms;c.netRender='),
+           ('const desired=race.player.netPrediction?(target===null?safeLocal:target+(safeLocal-target)*c.netNearWeight):target;', 'const shared=race.player.netPoseMs??safeLocal;const desired=target===null?shared:shared===null?target:target+(shared-target)*c.netNearWeight;'),
+           ('const localPoseTarget=c.netSpecialTarget==null?target:target==null?c.netSpecialTarget:Net.followPlayback(c.netSpecialTarget,target,latest+75,dt);',''),
+           ('const pose=Net.pose(c.netFrames,c===race.player?localPoseTarget:remoteTarget,100);','const localPoseTarget=Net.localHorizon(c.netPoseMs??c.netSpecialTarget,localTarget,latest,dt,special);const pose=Net.pose(c.netFrames,c===race.player?localPoseTarget:remoteTarget,100);'),
+           ('const correction=c.netSpecialCorrection??=Net.correction(c,pose);if(special)Net.limitOffset(correction,52);c.netSpecialTarget=localPoseTarget;', '''const correction=c.netSpecialCorrection??=Net.correction(c,pose);if(Math.hypot(correction.x,correction.y)>160){onlineNetStats.resyncs=(onlineNetStats.resyncs||0)+1;onlineTrace('localResync',{error:Math.hypot(correction.x,correction.y),special});correction.x=correction.y=correction.a=0;}c.netSpecialTarget=localPoseTarget;c.netPoseMs=localPoseTarget;'''),
+           ('if(v&&dt>0&&race.countdown<=0){const last=n.lastVisual;', 'if(v&&dt>0&&race.countdown<=0&&!race.player.done){const last=n.lastVisual;'),
+           ('const rate=Math.hypot(v.x-last.x,v.y-last.y)/(dt*Math.abs(v.speed));','const yaw=Math.abs(angleDiff(v.a,last.a))*180/Math.PI/dt;Net.append(n.yawRates??=[],yaw);if(yaw>360)onlineTrace(\'visualYaw\',{degPerSec:+yaw.toFixed(1),phase:race.player.p,steer:onlineLocalInput().steer},150);const rate=Math.hypot(v.x-last.x,v.y-last.y)/(dt*Math.abs(v.speed));'),
+           ('n.lastVisual={x:v.x,y:v.y,speed:v.speed,sr:race.player.shortcutRespawns};}', 'n.lastVisual={x:v.x,y:v.y,a:v.a,speed:v.speed,sr:race.player.shortcutRespawns};}else if(race.player?.done)n.lastVisual=null;'),
+           ('const frames=race.netEnvironmentFrames??=[];frames.push({ms:state.tick*1000/60,environment:state.environment,marketEvents:state.marketEvents});', '''const frames=race.netEnvironmentFrames??=[];const previous=race.netEnvironmentLatest;
+           const environment=state.environment&&previous?{...state.environment,log:state.environment.log??previous.log,logDropped:state.environment.logDropped??previous.logDropped,contactsByKind:state.environment.contactsByKind??previous.contactsByKind,contactSeconds:state.environment.contactSeconds??previous.contactSeconds}:state.environment;
+           frames.push({ms:state.tick*1000/60,environment,marketEvents:state.marketEvents});'''),
+           ('race.netEnvironmentLatest=state.environment;', 'race.netEnvironmentLatest=environment;'),
+           ('const targetX=pocketCamera?pocketCamera.x:gridLocked?elimGridCamera.x:groupTarget?groupTarget.x:player?player.x+Math.cos(player.a)*look:WORLD_W/2;\n const targetY=pocketCamera?pocketCamera.y:gridLocked?elimGridCamera.y:groupTarget?groupTarget.y:player?player.y+Math.sin(player.a)*look:WORLD_H/2;', '''let lookX=player?Math.cos(player.a)*look:0,lookY=player?Math.sin(player.a)*look:0;
+           if(race?.mode==='online'&&player){const offset=race.netCameraLook??={x:lookX,y:lookY};const alpha=physicalPlayer.netCameraRecovery?1:1-Math.exp(-Math.min(.10,renderDelta)*12);offset.x+=(lookX-offset.x)*alpha;offset.y+=(lookY-offset.y)*alpha;lookX=offset.x;lookY=offset.y;}
+           const targetX=pocketCamera?pocketCamera.x:gridLocked?elimGridCamera.x:groupTarget?groupTarget.x:player?player.x+lookX:WORLD_W/2;
+           const targetY=pocketCamera?pocketCamera.y:gridLocked?elimGridCamera.y:groupTarget?groupTarget.y:player?player.y+lookY:WORLD_H/2;'''),
+           ('race.netEnvironmentFrames=[];for(const c of race.cars)', 'race.netEnvironmentFrames=[];race.netEnvironmentLatest=null;for(const c of race.cars)'),
+           ('c.netX=undefined;c.netSpecialTarget=null;c.netRemoteTarget=null;', 'c.netX=undefined;c.netSpecialTarget=null;c.netRemoteTarget=null;c.netPoseMs=null;c.netUnsafeUntil=0;')])
+           # Actual exact candidate's status string is updated in previous workflow.
+           p=root/'js/06-game-legacy.js';s=p.read_text().replace('richiesto R22E-A.','richiesto R22E-B.');p.write_text(s)
+          elif mode=='server':
+           edit('server.js',[
+           ("networkRevision:'R22C-binary-v1',gameplayRevision:'R22E-A'", "networkRevision:'R22C-binary-v1',gameplayRevision:'R22E-B'"),
+           ("type:'hello',release:RELEASE,gameplayRevision:'R22E-A'", "type:'hello',release:RELEASE,gameplayRevision:'R22E-B'"),
+           (' function broadcastSnapshot(r,state){\n  const data=', ''' function broadcastSnapshot(r,state){
+            state=compactRaceDiagnostics(state,r.metrics.snapshots);
+            const data='''),
+           ('function createService({factory=', '''// Gameplay state stays at 20 Hz. Bulky historical diagnostic arrays and the
+          // full metrics report are refreshed every second and at finish, not every tick.
+          function compactRaceDiagnostics(state,index){
+           if(index%20===1||state.finished)return state;
+           const out={...state};
+           if(state.environment){const {log,contactsByKind,contactSeconds,...live}=state.environment;out.environment=live;}
+           if(state.server)out.server={debtMs:state.server.debtMs};
+           return out;
+          }
+          function createService({factory='''),
+           ('module.exports={createService,RELEASE,PROTOCOL};','module.exports={createService,RELEASE,PROTOCOL,compactRaceDiagnostics};')])
+           edit('engine/js/06-game-legacy.js',[
+           (' const requested=human?!!ctl.brake:c.reverseRecovery>0;', ''' // In online racing CPU throttle decisions must survive the reverse-only adapter.
+           // Coasting is not reverse; humans retain identical automatic throttle controls.
+           if(race.mode==='online'&&!human&&!(c.reverseRecovery>0))return {...ctl,gas:!!ctl.gas&&!ctl.brake,brake:false,reverseActive:false,reverseDenied:false};
+           const requested=human?!!ctl.brake:c.reverseRecovery>0;'''),
+           ("if(race?.mode==='online')return circuitId!=='desk-drift'||DR.clawCompatible(a,b);", "if(race?.mode==='online'&&circuitId==='desk-drift')return DR.clawCompatible(a,b)&&Math.abs(collisionSurface(a)-collisionSurface(b))<12;")])
+           edit('engine/js/16b-desk-drift-rules.js',[
+           ('  const narrow=c.onBridge||c.deskTry;const brake=', '''  if(race.mode==='online'){
+             if(garage&&c.deskTry&&approach){const u=along(c),alignment=Math.abs(K.angleDiff(c.a,axis));if(u<.25)desired=Math.min(desired,alignment>.22?125:180);}
+             if(garage&&c.onBridge){const u=along(c),side=Math.abs((c.x-P.x)*(-fy)+(c.y-P.y)*fx);if(u<.30||side>22||Math.abs(d)>.22)desired=Math.min(desired,side>32||Math.abs(d)>.36?115:175);}
+             if(!c.onBridge&&!c.deskTry&&near.distance>65)desired=Math.min(desired,Math.abs(d)>.55?100:155);
+            }
+            const narrow=c.onBridge||c.deskTry;const brake=''')])
+           p=root/'engine/manifest.json';data=json.loads(p.read_text());
+           for name in ['06-game-legacy.js','16b-desk-drift-rules.js']:
+            data['modules'][name]=hashlib.sha256((root/'engine/js'/name).read_bytes()).hexdigest()
+           p.write_text(json.dumps(data,indent=2)+'\n')
+          else: raise ValueError(mode)
+          R22EB_PATCH
+          node --check server.js
+          for f in engine/js/*.js; do node --check "$f"; done
+          cat > verify-r22eb.cjs <<'R22EB_TEST'
+          'use strict';
+          const {test}=require('node:test'),a=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+          const {compactRaceDiagnostics}=require('./server.js'),B=require('./snapshot-binary'),W=require('./snapshot-wire');
+          test('snapshot compaction preserves live state and restores diagnostic logs on keyframe/finish',()=>{const state={tick:1,trackId:'garage-grid',cars:[{i:0,x:1,a:2}],environment:{e:1,n:30,log:Array.from({length:30},(_,i)=>({seq:i+1,kind:'active',x:200,y:400,t:i*2.4})),logDropped:0,contactsByKind:{tyre:2},contactSeconds:{tyre:1},m:[[1,2,3,4]]},server:{steps:60,snapshots:20,debtMs:5,wireBinaryBytes:1000},contacts:{seq:1,events:[{seq:1}]}};const full=compactRaceDiagnostics(state,1);a.equal(full,state);const next={...state,tick:4,cars:[{i:0,x:2,a:3}]},short=compactRaceDiagnostics(next,2);a.equal(short.environment.log,undefined);a.equal(short.environment.m,next.environment.m);a.equal(short.contacts,next.contacts);a.equal(short.server.debtMs,5);a.equal(state.environment.log.length,30);a(B.encode({type:'snapshot',state:short}).length<B.encode({type:'snapshot',state:next}).length*.45);const delta=W.build(full,short);a.deepEqual(W.apply(full,B.decode(B.encode(delta))),short);a.equal(compactRaceDiagnostics({...next,finished:true},2).environment.log.length,30);a.equal(compactRaceDiagnostics(next,21).environment.log.length,30);});
+          test('online CPU coasts under steering plan, human reverse-only controls and offline policy retained',()=>{const src=fs.readFileSync('engine/js/06-game-legacy.js','utf8'),code=src.slice(src.indexOf('function inputFor(c){'),src.indexOf('function inputForBase(c){'));let ctl={steer:.6,gas:false,brake:true};const s={race:{mode:'online',player:{id:0},trackId:'garage-grid'},onlineSession:{members:[{},null]},inputForBase:()=>ctl,isGarden:()=>false,isBath:()=>false,isSeason:()=>false,K:{arcadeRecoveryProtected:()=>false,reverseOnlyControl:(speed,o,max,allowed)=>({...o,gas:!o.brake,brake:o.brake,allowed})}};vm.createContext(s);vm.runInContext(code,s);const cpu={id:1,profile:{max:265},speed:240,reverseRecovery:0};let r=s.inputFor(cpu);a.equal(r.steer,.6);a.equal(r.gas,false);a.equal(r.brake,false);ctl={gas:true,steer:0,brake:false};a.equal(s.inputFor(cpu).gas,true);cpu.reverseRecovery=1;a.equal(s.inputFor(cpu).brake,true);s.race.mode='race';cpu.reverseRecovery=0;ctl={gas:false,steer:0,brake:true};a.equal(s.inputFor(cpu).gas,true);});
+          test('claw disallows pulling through height layers online, retains same-level targets',()=>{const src=fs.readFileSync('engine/js/06-game-legacy.js','utf8'),code=src.match(/function clawLayerCompatible\(a,b\)\{[^\n]*\}/)[0];const s={race:{mode:'online'},circuitId:'garage-grid',collisionSurface:c=>c.height||0,DR:{clawCompatible:()=>true}};vm.createContext(s);vm.runInContext(code,s);a.equal(s.clawLayerCompatible({height:0},{height:40,onBridge:true}),false);a.equal(s.clawLayerCompatible({height:40,onBridge:true},{height:40,onBridge:true}),true);});
+          R22EB_TEST
+          node --test verify-r22eb.cjs
+
       - name: Test mirati R22E-A - collisioni e telemetria 12 circuiti
         working-directory: ${{ runner.temp }}/r22c1
         run: node --test verify-r22e.cjs
@@ -257,7 +380,7 @@ jobs:
           node - "$RUNNER_TEMP/r22d3-health.json" <<'NODE'
           const a=require('node:assert/strict'),h=require(process.argv[2]);
           a.equal(h.ok,true);a.equal(h.release,'R22C.1-candidate');
-          a.equal(h.hostingRevision,'R22C.1-candidate');a.equal(h.gameplayRevision,'R22E-A');a.equal(h.wsAdmission.revision,'R22D.3-origin-guard');
+          a.equal(h.hostingRevision,'R22C.1-candidate');a.equal(h.gameplayRevision,'R22E-B');a.equal(h.wsAdmission.revision,'R22D.3-origin-guard');
           a.equal(h.engine,'R22C.1-engine-candidate');a.equal(h.protocol,'ttr-r16a-2');
           a.equal(h.tracks.length,12);a.equal(h.vehicles,20);a.equal(h.tickHz,60);a.equal(h.snapshotHz,20);a.equal(h.limits.activeRaces,1);
           NODE
@@ -294,29 +417,29 @@ jobs:
           })().catch(e=>{console.error(e);process.exitCode=1;});
           NODE
 
-      - name: Installa solo i sei file verificati dopo tutti i test
+      - name: Installa solo gli otto file verificati dopo tutti i test
         shell: bash
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = 'refs/heads/deploy-r22c1'
-          for f in server.js engine.cjs engine/manifest.json engine/js/09d-race-collision-logic.js engine/js/27c-garden-engine-adapter.js engine/js/19-environment-events.js; do
-            base="$RUNNER_TEMP/r22e-baseline/$f"
+          for f in server.js engine.cjs engine/manifest.json engine/js/09d-race-collision-logic.js engine/js/27c-garden-engine-adapter.js engine/js/19-environment-events.js engine/js/06-game-legacy.js engine/js/16b-desk-drift-rules.js; do
+            base="$RUNNER_TEMP/r22eb-baseline/$f"
             patched="$RUNNER_TEMP/r22c1/$f"
             if ! cmp -s "$f" "$base" && ! cmp -s "$f" "$patched"; then
-              echo "::error::File divergente: $f; installazione annullata."
+              echo "::error::File divergente da R22E-A/B: $f; installazione annullata."
               exit 1
             fi
           done
-          for f in server.js engine.cjs engine/manifest.json engine/js/09d-race-collision-logic.js engine/js/27c-garden-engine-adapter.js engine/js/19-environment-events.js; do
+          for f in server.js engine.cjs engine/manifest.json engine/js/09d-race-collision-logic.js engine/js/27c-garden-engine-adapter.js engine/js/19-environment-events.js engine/js/06-game-legacy.js engine/js/16b-desk-drift-rules.js; do
             cp "$RUNNER_TEMP/r22c1/$f" "$f"
             git add -- "$f"
           done
           if git diff --cached --quiet; then
-            echo 'Patch R22E-A gia installata.'
+            echo 'Patch R22E-B gia installata.'
           else
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git commit -m 'R22E-A: collisioni per altezza, eventi e telemetria multiplayer'
+            git commit -m 'R22E-B: sterzo fluido, snapshot leggeri e guida CPU online'
             git push origin HEAD:refs/heads/deploy-r22c1
           fi
-          echo 'Server R22E-A pronto per il deploy Altare.'
+          echo 'Server R22E-B pronto per il deploy Altare.'
