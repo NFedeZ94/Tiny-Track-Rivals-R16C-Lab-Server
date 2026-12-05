@@ -1,4 +1,4 @@
-name: R22D.3 - Autorizzazioni WebSocket Altare
+name: R22E-A - Stabilizzazione multiplayer server Altare
 
 on:
   push:
@@ -76,6 +76,162 @@ jobs:
           PY
           node --check server.js
 
+      - name: Applica R22E-A su server con protezione origini R22D.3
+        working-directory: ${{ runner.temp }}/r22c1
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in server.js engine.cjs engine/manifest.json engine/js/09d-race-collision-logic.js engine/js/27c-garden-engine-adapter.js engine/js/19-environment-events.js; do
+            mkdir -p "$(dirname "$RUNNER_TEMP/r22e-baseline/$f")"
+            cp "$f" "$RUNNER_TEMP/r22e-baseline/$f"
+          done
+          python3 - server . <<'R22E_patch_py'
+          from pathlib import Path
+          import sys,json,hashlib,re
+          root=Path(sys.argv[2]); mode=sys.argv[1]
+          def edit(path,changes):
+           p=root/path;s=p.read_text();
+           for old,new in changes:
+            assert s.count(old)==1,(str(path),old[:100],s.count(old));s=s.replace(old,new,1)
+           p.write_text(s)
+          if mode=='server':
+           edit('engine/js/09d-race-collision-logic.js',[
+           ("surfaceOf:race.mode==='online'?null:collisionSurface,diagnostics:race.mode!=='online'",'surfaceOf:collisionSurface,diagnostics:true'),
+           (" race.collisionCount=(race.collisionCount||0)+contacts.impacts;",''' race.collisionCount=(race.collisionCount||0)+contacts.impacts;
+           if(race.mode==='online'){
+            const t=race.onlineContacts??={seq:0,impulses:0,layerRejected:0,maxDeltaV:0,events:[]};
+            t.impulses+=contacts.impulses;t.layerRejected+=contacts.layerRejected;t.maxDeltaV=Math.max(t.maxDeltaV,contacts.maxDeltaV);
+            for(const h of contacts.details){if(h.impulse<=24)continue;t.events.push({seq:++t.seq,time:+race.time.toFixed(3),a:h.a,b:h.b,impulse:+h.impulse.toFixed(2),type:h.type,deltaA:+h.deltaA.toFixed(2),deltaB:+h.deltaB.toFixed(2)});if(t.events.length>48)t.events.shift();}
+           }''')])
+           # Preserve original game rules, including legitimate fall/route penalties. Use bounded diagnostics.
+           edit('engine.cjs', [('s.collisionCount=race.collisionCount??0;for(const row of s.cars)', '''s.collisionCount=race.collisionCount??0;const ct=race.onlineContacts||{seq:0,impulses:0,layerRejected:0,maxDeltaV:0,events:[]};s.contacts={seq:ct.seq,impulses:ct.impulses,layerRejected:ct.layerRejected,maxDeltaV:ct.maxDeltaV,events:ct.events.slice(-24)};const env=window.TTREnvironmentEvents.snapshot(race.environmentEvents);if(s.environment&&env){s.environment.log=env.events;s.environment.contactsByKind=env.contactsByKind;s.environment.contactSeconds=env.contactSeconds;}for(const row of s.cars)'''),('row.model=c.profile.id;row.flags=', 'row.model=c.profile.id;row.pc=c.pickupsCollected||0;row.gh=c.gardenRockHits||0;row.gp=c.gardenPebbleHits||0;row.gsh=c.gardenShardHits||0;row.height=collisionSurface(c);row.flags=')])
+           # Exact SHA validation is updated only for the intentional engine module edit.
+           p=root/'engine/manifest.json';m=json.loads(p.read_text());name='09d-race-collision-logic.js';m['modules'][name]=hashlib.sha256((root/'engine/js'/name).read_bytes()).hexdigest();p.write_text(json.dumps(m,indent=2)+'\n')
+           # More direct visibility of actual binary frames, while keeping wire compatibility.
+           edit('server.js', [('if(binary){hostMetrics.binarySnapshotsSent++;hostMetrics.binaryPayloadBytes+=bytes.length;}', 'if(binary){hostMetrics.binarySnapshotsSent++;hostMetrics.binaryPayloadBytes+=bytes.length;r.metrics.wireBinaryFrames=(r.metrics.wireBinaryFrames||0)+1;r.metrics.wireBinaryBytes=(r.metrics.wireBinaryBytes||0)+bytes.length;}')])
+          elif mode=='client':
+           edit('js/06-game-legacy.js', [
+           ("const artKeys=indices.map(i=>profiles[i].id);",'''const artKeys=indices.map(i=>profiles[i].id);
+           if(mode==='online'){const seen=new Map(),offset={scatto:0,tuono:1,polvere:1,lampo:2};for(let i=0;i<artKeys.length;i++){const id=artKeys[i],n=seen.get(id)||0;seen.set(id,n+1);if(n)artKeys[i]=id+'_color'+((n-1+(offset[id]||0))%3+1);}}'''),
+           ("const visual=c.netRender?{x:c.netRender.x,y:c.netRender.y,a:c.netRender.a}:{x:c.x,y:c.y,a:c.a};", "const visual={x:c.x,y:c.y,a:c.a}; // Never feed post-projection render offsets back into prediction."),
+           ("if(c===race.player&&onlineCanPredict(c)&&!onlineResumeUntil){", "if(c===race.player&&onlineCanPredict(c)&&!onlineResumeUntil&&!onlineUnsafePrediction(r,state.cars)){"),
+           ("function onlineCanPredict(c){",'''function onlineUnsafePrediction(r,cars){if(!r||r.db||r.gc||r.gfl||r.jm>0||r.sl>0||r.cl>0||r.bt>0||r.tf>0||r.height>8||Math.hypot(r.hvx||0,r.hvy||0)>12)return true;return cars.some(o=>o.i!==r.i&&!o.d&&Math.hypot(o.x-r.x,o.y-r.y)<155);}
+          function onlineCanPredict(c){'''),
+           ("&&c.netPrediction){const p=c.netPrediction,limit=latest+(debt>250?110:220),goal=limit;", "&&c.netPrediction){const p=c.netPrediction,limit=latest+(debt>250?75:125),goal=limit;"),
+           ("const desired=target===null?safeLocal:target+(safeLocal-target)*c.netNearWeight;", "const desired=race.player.netPrediction?(target===null?safeLocal:target+(safeLocal-target)*c.netNearWeight):target;"),
+           ("const localPoseTarget=c.netSpecialTarget==null?safeLocal:safeLocal==null?c.netSpecialTarget:Net.followPlayback(c.netSpecialTarget,safeLocal,latest+100,dt);", "const localPoseTarget=c.netSpecialTarget==null?target:target==null?c.netSpecialTarget:Net.followPlayback(c.netSpecialTarget,target,latest+75,dt);"),
+           ("if(c===race.player&&c.netPrediction)c.netSpecialCorrection=null;c.netPrediction=null;c.netCorrection=null;", "if(c===race.player&&c.netPrediction){c.netSpecialCorrection=null;c.netSpecialTarget=c.netPrediction.ms;}c.netPrediction=null;c.netCorrection=null;"),
+           ("c.rampBoosts=r.rb||0;c.environmentContacts=", "c.pickupsCollected=r.pc??c.pickupsCollected??0;c.gardenRockHits=r.gh??0;c.gardenPebbleHits=r.gp??0;c.gardenShardHits=r.gsh??0;c.rampBoosts=r.rb||0;c.environmentContacts="),
+           ("server:n.server};}","server:n.server,binaryFrames:n.binaryFrames||0,jsonFrames:n.jsonFrames||0,wireRevision:'R22E-A'};}"),
+           ("function onlineDecodeFrame(data){if(typeof data==='string'){try{return JSON.parse(data);}catch{return null;}}const d=window.TTRR16DBinary.decode(data);if(!d)onlineRequestKeyframe();return d;}", "function onlineDecodeFrame(data){if(typeof data==='string'){try{const d=JSON.parse(data);if(d.type==='snapshot'||d.type==='snapshot_delta')onlineNetStats.jsonFrames=(onlineNetStats.jsonFrames||0)+1;return d;}catch{return null;}}const d=window.TTRR16DBinary.decode(data);if(!d)onlineRequestKeyframe();else if(d.type==='snapshot'||d.type==='snapshot_delta')onlineNetStats.binaryFrames=(onlineNetStats.binaryFrames||0)+1;return d;}")])
+           edit('js/21-online-netcode.js', [
+           ("const target=clamp(90+Math.max(2.5*t.jitter,quantile(t.lateness,.95)||0,quantile(t.gapExcess,.95)||0),105,240);", "const target=clamp(95+Math.max(3*t.jitter,quantile(t.lateness,.95)||0,quantile(t.gapExcess,.98)||0),105,280);"),
+           ("t.delay+=clamp(target-t.delay,-.75,25);", "t.delay+=clamp(target-t.delay,-.35,40);"),
+           ("const correction=Math.min(depth+.5,42);", "const correction=Math.min(depth+.5,3);"),
+           ("for(let k=0;k<3;k++)for(let i=0;i<cars.length;i++)", "for(let k=0;k<1;k++)for(let i=0;i<cars.length;i++)")])
+           edit('js/19-environment-events.js', [
+           ("s.elapsed=packet.e;s.index=packet.i|0;", "s.elapsed=packet.e;s.index=packet.i|0;if(Array.isArray(packet.log))s.log=packet.log.slice(-128);if(packet.contactsByKind)s.contactsByKind={...packet.contactsByKind};if(packet.contactSeconds)s.contactSeconds={...packet.contactSeconds};"),
+           ("const prev=s.active,priorShots=s.shots,a=packet.a;", "const prev=s.active,priorShots=s.shots,a=packet.a;"),
+           ("if(packet.n!==s.lastRemoteSerial)", "if(Number.isSafeInteger(packet.n)&&packet.n>s.lastRemoteSerial)")])
+          else: raise SystemExit('mode')
+          R22E_patch_py
+          python3 - server . <<'R22E_patch2_py'
+          from pathlib import Path
+          import sys,json,hashlib
+          root=Path(sys.argv[2]);mode=sys.argv[1]
+          def edit(path,changes):
+           p=root/path;s=p.read_text()
+           for a,b in changes:
+            assert s.count(a)==1,(path,a[:110],s.count(a));s=s.replace(a,b,1)
+           p.write_text(s)
+          if mode=='server':
+           edit('engine.cjs', [('s.environment.contactSeconds=env.contactSeconds;}for(const row', "s.environment.contactSeconds=env.contactSeconds;}if(race.trackId==='market-rush')s.marketEvents=(race.marketEvents||[]).map(e=>({...e}));for(const row")])
+           # CPU-only saucer approach: preserves all physical parameters and human input.
+           edit('engine/js/27c-garden-engine-adapter.js',[("const cap=slow?((c.width||35)>36?180:205):Infinity;return", "const saucerPace=race.mode==='online'&&chosen?.id==='saucer-jump'&&(!!b||R.diff(chosen.entry,p)<.024);const cap=saucerPace?(b?185:200):slow?((c.width||35)>36?180:205):Infinity;return"),("gardenSpeedControl:slow};}","gardenSpeedControl:slow||saucerPace};}")])
+           p=root/'engine/manifest.json';m=json.loads(p.read_text());name='27c-garden-engine-adapter.js';m['modules'][name]=hashlib.sha256((root/'engine/js'/name).read_bytes()).hexdigest();p.write_text(json.dumps(m,indent=2)+'\n')
+          elif mode=='client':
+           edit('js/06-game-legacy.js', [
+           ("c.netSpecialTarget=c.netPrediction.ms;", "c.netSpecialTarget=null;"),
+           ("r.height>8||Math.hypot", "r.height>8||r.os>0||Math.hypot"),
+           ("return cars.some(o=>o.i!==r.i&&!o.d&&Math.hypot(o.x-r.x,o.y-r.y)<155);", "return cars.some(o=>o.i!==r.i&&!o.d&&Math.hypot(o.x-r.x,o.y-r.y)<155)||props.some(o=>o.solid&&!o.pocketed&&Math.hypot(o.x-r.x,o.y-r.y)<Math.min(150,(o.r||25)+55));"),
+           ("window.TTREnvironmentEvents.applyNet(race.environmentEvents,state.environment,props,race,SND);", "onlineQueueEnvironment(state);"),
+           ("function onlineUnsafePrediction(r,cars){", '''function onlineQueueEnvironment(state){
+           const frames=race.netEnvironmentFrames??=[];frames.push({ms:state.tick*1000/60,environment:state.environment,marketEvents:state.marketEvents});if(frames.length>24)frames.shift();
+           race.netEnvironmentLatest=state.environment;race.netMarketLatest=state.marketEvents;
+          }
+          function onlineRenderEnvironment(target){
+           const frames=race.netEnvironmentFrames;if(!frames?.length||target===null)return;
+           const frame=Net.environmentPose(frames,target);if(!frame)return;
+           window.TTREnvironmentEvents.applyNet(race.environmentEvents,frame.environment,props,race,SND);
+           if(Array.isArray(frame.marketEvents))race.marketEvents=frame.marketEvents;
+          }
+          function onlineUnsafePrediction(r,cars){'''),
+           ("onlineHold('remote',target!==null&&target>=latest+99,{reserveMs:onlineTimeline.reserve,debtMs:debt});", "onlineHold('remote',target!==null&&target>=latest+99,{reserveMs:onlineTimeline.reserve,debtMs:debt});onlineRenderEnvironment(target);"),
+           ("race.finished=true;onlinePreserveReport();SND.stopMusic();", "if(race.netEnvironmentLatest)window.TTREnvironmentEvents.applyNet(race.environmentEvents,race.netEnvironmentLatest,props,race,null);if(Array.isArray(race.netMarketLatest))race.marketEvents=race.netMarketLatest;race.finished=true;onlinePreserveReport();SND.stopMusic();"),
+           ("onlineTimeline=Net.timeline();if(race?.mode==='online'){for(const c", "onlineTimeline=Net.timeline();if(race?.mode==='online'){race.netEnvironmentFrames=[];for(const c")])
+           edit('js/21-online-netcode.js', [
+           ("function quantile(a,p){", '''function environmentPose(frames,target){
+           if(!frames.length||!Number.isFinite(target))return null;
+           let i=0;while(i<frames.length-1&&frames[i+1].ms<=target)i++;
+           const a=frames[i],b=frames[i+1];if(!b||target<=a.ms)return a;
+           const u=clamp((target-a.ms)/(b.ms-a.ms||1),0,1),x=a.environment,y=b.environment;
+           const blend=(v,w)=>Number.isFinite(v)&&Number.isFinite(w)?v+(w-v)*u:v;
+           let environment=x;
+           if(x&&y){environment={...x,e:blend(x.e,y.e)};
+            if(Array.isArray(x.m)&&Array.isArray(y.m)){const by=new Map(y.m.map(r=>[r[0],r]));environment.m=x.m.map(r=>{const q=by.get(r[0]);return q?[r[0],blend(r[1],q[1]),blend(r[2],q[2]),r[3]+angle(q[3],r[3])*u]:r;});}
+            if(Array.isArray(x.b)&&Array.isArray(y.b)){const by=new Map(y.b.map(r=>[r[0],r]));environment.b=x.b.map(r=>{const q=by.get(r[0]);return q&&q[5]===r[5]?[r[0],blend(r[1],q[1]),blend(r[2],q[2]),blend(r[3],q[3]),blend(r[4],q[4]),r[5],r[6],r[7],r[8]]:r;});}
+           }
+           let marketEvents=a.marketEvents;if(Array.isArray(marketEvents)&&Array.isArray(b.marketEvents)){const by=new Map(b.marketEvents.map(e=>[e.id,e]));marketEvents=marketEvents.map(e=>{const n=by.get(e.id);return n&&n.serial===e.serial&&n.active===e.active&&n.broken===e.broken?{...e,age:blend(e.age,n.age),fall:blend(e.fall,n.fall)}:e;});}
+           return {ms:target,environment,marketEvents};
+          }
+          function quantile(a,p){'''),
+           ("visualContact,separateVisual,quantile,append", "visualContact,separateVisual,environmentPose,quantile,append")])
+           edit('js/19-environment-events.js',[("({milk:'milkFlow',water:'waterFlow',ink:'inkFlow',pencil:'rolling',tyre:'rolling'})[d.kind]", "({milk:'milkFlow',water:'waterFlow',ink:'inkFlow',pencil:'rolling',tyre:'rolling',acorn:'rolling',sprinkler:'waterFlow',sugar:'rolling',battery:'rolling','popcorn-shower':'rolling',soap:'waterFlow','fountain-pen':'rolling',paper:'rolling',spring:'rolling','grease-spill':'greaseSurface'})[d.kind]||'environmentWarning'")])
+          else: raise SystemExit('mode')
+          R22E_patch2_py
+          python3 - server . <<'R22E_patch3_py'
+          from pathlib import Path
+          import sys,json,hashlib
+          root=Path(sys.argv[2]);mode=sys.argv[1]
+          def edit(path,changes):
+           p=root/path;s=p.read_text()
+           for a,b in changes:
+            assert s.count(a)==1,(str(path),a[:110],s.count(a));s=s.replace(a,b,1)
+           p.write_text(s)
+          if mode=='server':
+           edit('server.js',[("networkRevision:'R22C-binary-v1',protocol:PROTOCOL", "networkRevision:'R22C-binary-v1',gameplayRevision:'R22E-A',protocol:PROTOCOL"),("type:'hello',release:RELEASE,protocol:PROTOCOL", "type:'hello',release:RELEASE,gameplayRevision:'R22E-A',protocol:PROTOCOL")])
+           # A unique serial is assigned to every event; preserve the bounded full log and explicitly report truncation.
+           edit('engine/js/19-environment-events.js',[("function log(s,kind,b){if(s.log.length<128)s.log.push({kind,", "function log(s,kind,b){if(s.log.length<128)s.log.push({seq:s.serial+1,kind,")])
+           p=root/'engine/manifest.json';m=json.loads(p.read_text());name='19-environment-events.js';m['modules'][name]=hashlib.sha256((root/'engine/js'/name).read_bytes()).hexdigest();p.write_text(json.dumps(m,indent=2)+'\n')
+           edit('engine.cjs',[("s.environment.log=env.events;s.environment.contactsByKind=", "s.environment.log=env.events;s.environment.logDropped=Math.max(0,(race.environmentEvents?.serial||0)-env.events.length);s.environment.contactsByKind=")])
+          elif mode=='client':
+           edit('js/06-game-legacy.js',[("function onlineCompatible(d){return d.protocol===", "function onlineCompatible(d){return d.gameplayRevision==='R22E-A'&&d.protocol==="),("visual:{gardenBranch:r.gb||null,", "visual:{height:r.height??null,gardenBranch:r.gb||null,"),("rampEntryVisual:!!r.rev,bridgeExitVisual:", "rampEntryVisual:!!r.rev,bridgeExitVisual:"),("speed:p.speed,jump:c.jump,onBridge:c.onBridge,", "speed:p.speed,jump:c.jump,onBridge:c.onBridge,"),("race.player.netContactUntil=now+120;SND.sfx('impact');", "race.player.netContactUntil=now+160;SND.sfx('impact');")])
+           edit('js/21-online-netcode.js',[("function groundPair(a,b){return !a.d", "function groundPair(a,b){return !(Number.isFinite(a.height)&&Number.isFinite(b.height)&&Math.abs(a.height-b.height)>15)&&!a.d"),("{d:a.done,j:pa.jump,db:pa.onBridge,tf:pa.tableFalling,bt:pa.boxTransit},{d:b.done,j:pb.jump,db:pb.onBridge,tf:pb.tableFalling,bt:pb.boxTransit}", "{d:a.done,height:pa.height,j:pa.jump,db:pa.onBridge,tf:pa.tableFalling,bt:pa.boxTransit},{d:b.done,height:pb.height,j:pb.jump,db:pb.onBridge,tf:pb.tableFalling,bt:pb.boxTransit}")])
+           edit('js/19-environment-events.js',[("const sugar=packet.su,sugarDef=", "const priorSugar=s.sugar,sugar=packet.su,sugarDef="),("if(Number.isSafeInteger(packet.n)&&packet.n>s.lastRemoteSerial){const d=", "if(Number.isSafeInteger(packet.n)&&packet.n>s.lastRemoteSerial){if(s.sugar&&(!priorSugar||priorSugar.at!==s.sugar.at||!priorSugar.started&&s.sugar.started))sound(s,r,s.sugar.def,SND,s.sugar.started?'rolling':'environmentWarning');const d="),("if(Array.isArray(packet.log))s.log=packet.log.slice(-128);", "if(Array.isArray(packet.log))s.log=packet.log.slice(-128);s.netLogDropped=packet.logDropped||0;"),("events:s.log.slice()}:null;", "events:s.log.slice(),eventsDropped:s.netLogDropped||0}:null;")])
+          else: raise SystemExit('mode')
+          R22E_patch3_py
+          node --check server.js
+          node --check engine.cjs
+          for f in engine/js/*.js; do node --check "$f"; done
+          cat > verify-r22e.cjs <<'R22E_TEST_SERVER'
+          'use strict';
+          const {test}=require('node:test'),a=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+          const {makeFactory,TRACKS}=require('./engine.cjs');
+          test('online contact surface is authoritative and same-layer impacts are retained',()=>{
+           const ctx=vm.createContext({console});ctx.window=ctx;for(const f of ['01-core.js','09d-race-collision-logic.js'])vm.runInContext(fs.readFileSync('engine/js/'+f,'utf8'),ctx);
+           const make=(id,x,h,speed)=>({id,x,y:0,a:0,width:28,length:42,height:h,speed,profile:{id:'scatto',mass:1,stabilityFactor:1},jump:0});
+           const race={mode:'online',trackId:'box-di-biliardo',time:1,effects:[],cars:[make(0,0,0,250),make(1,25,40,0)],lastImpactSound:-10};race.player=race.cars[0];
+           const c=ctx.TTRRaceCollisions.create({getRace:()=>race,resolveCarContacts:ctx.TTRCore.resolveCarContacts,collisionSurface:x=>x.height,edgeOfTable:()=>false,SND:{sfx(){}}});
+           c.handleCars();a.equal(race.onlineContacts.layerRejected,1);a.equal(race.onlineContacts.impulses,0);a.equal(race.cars[0].x,0);
+           race.cars[1].height=0;c.handleCars();a.equal(race.onlineContacts.impulses,1);a.equal(race.onlineContacts.events.length,1);a.equal(race.onlineContacts.events[0].seq,1);a(race.onlineContacts.maxDeltaV>0);
+          });
+          test('authoritative telemetry and finite state on all twelve tracks',()=>{const f=makeFactory();for(const track of TRACKS){const s=f({track,capacity:4,members:[{slot:0,car:0},{slot:1,car:1}]});s.loaded();for(let i=0;i<100;i++){s.input(0,{gas:true,steer:i%40<10?.45:0});s.step(6);}const state=s.state();a.equal(state.tick,600);a.equal(state.cars.length,4);for(const c of state.cars)a([c.x,c.y,c.height,c.pc].every(Number.isFinite),track);a(Number.isFinite(state.contacts.impulses));a(state.contacts.events.length<=24);if(state.environment){a(Array.isArray(state.environment.log));const ids=state.environment.log.map(x=>x.seq);a(ids.every(Number.isSafeInteger));a.equal(new Set(ids).size,ids.length);}if(track==='market-rush')a(Array.isArray(state.marketEvents));}});
+          R22E_TEST_SERVER
+
+      - name: Test mirati R22E-A - collisioni e telemetria 12 circuiti
+        working-directory: ${{ runner.temp }}/r22c1
+        run: node --test verify-r22e.cjs
+
       - name: Test mirati R22C
         working-directory: ${{ runner.temp }}/r22c1
         run: npm run test:candidate
@@ -101,7 +257,7 @@ jobs:
           node - "$RUNNER_TEMP/r22d3-health.json" <<'NODE'
           const a=require('node:assert/strict'),h=require(process.argv[2]);
           a.equal(h.ok,true);a.equal(h.release,'R22C.1-candidate');
-          a.equal(h.hostingRevision,'R22C.1-candidate');a.equal(h.wsAdmission.revision,'R22D.3-origin-guard');
+          a.equal(h.hostingRevision,'R22C.1-candidate');a.equal(h.gameplayRevision,'R22E-A');a.equal(h.wsAdmission.revision,'R22D.3-origin-guard');
           a.equal(h.engine,'R22C.1-engine-candidate');a.equal(h.protocol,'ttr-r16a-2');
           a.equal(h.tracks.length,12);a.equal(h.vehicles,20);a.equal(h.tickHz,60);a.equal(h.snapshotHz,20);a.equal(h.limits.activeRaces,1);
           NODE
@@ -138,25 +294,29 @@ jobs:
           })().catch(e=>{console.error(e);process.exitCode=1;});
           NODE
 
-      - name: Installa solo server.js dopo tutti i test
+      - name: Installa solo i sei file verificati dopo tutti i test
         shell: bash
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = 'refs/heads/deploy-r22c1'
-          original="$RUNNER_TEMP/r22c1-original-server.js"
-          patched="$RUNNER_TEMP/r22c1/server.js"
-          if ! cmp -s server.js "$original" && ! cmp -s server.js "$patched"; then
-            echo '::error::server.js nel branch diverge dallo ZIP originale e dalla patch: installazione annullata.'
-            exit 1
-          fi
-          cp "$patched" server.js
-          git add -- server.js
+          for f in server.js engine.cjs engine/manifest.json engine/js/09d-race-collision-logic.js engine/js/27c-garden-engine-adapter.js engine/js/19-environment-events.js; do
+            base="$RUNNER_TEMP/r22e-baseline/$f"
+            patched="$RUNNER_TEMP/r22c1/$f"
+            if ! cmp -s "$f" "$base" && ! cmp -s "$f" "$patched"; then
+              echo "::error::File divergente: $f; installazione annullata."
+              exit 1
+            fi
+          done
+          for f in server.js engine.cjs engine/manifest.json engine/js/09d-race-collision-logic.js engine/js/27c-garden-engine-adapter.js engine/js/19-environment-events.js; do
+            cp "$RUNNER_TEMP/r22c1/$f" "$f"
+            git add -- "$f"
+          done
           if git diff --cached --quiet; then
-            echo 'Patch gia installata.'
+            echo 'Patch R22E-A gia installata.'
           else
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git commit -m 'R22D.3: autorizza origini TTR e traccia rifiuti WebSocket'
+            git commit -m 'R22E-A: collisioni per altezza, eventi e telemetria multiplayer'
             git push origin HEAD:refs/heads/deploy-r22c1
           fi
-          echo 'Server pronto per il deploy Altare.'
+          echo 'Server R22E-A pronto per il deploy Altare.'
