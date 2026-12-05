@@ -1,4 +1,4 @@
-name: R22E-C - Continuita locale e delta Market server Altare
+name: R22E-D - Rientro Garage e compatibilita Altare
 
 on:
   push:
@@ -453,6 +453,138 @@ jobs:
           R22EC_TEST
           node --test verify-r22ec.cjs verify-r22eb.cjs
 
+      - name: Applica R22E-D - rientro Garage verificato
+        working-directory: ${{ runner.temp }}/r22c1
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in server.js engine.cjs engine/manifest.json engine/js/09d-race-collision-logic.js engine/js/27c-garden-engine-adapter.js engine/js/19-environment-events.js engine/js/06-game-legacy.js engine/js/16b-desk-drift-rules.js snapshot-wire.js engine/js/17b-bagno-sprint-rules.js engine/js/30b-season-rules.js; do
+            mkdir -p "$(dirname "$RUNNER_TEMP/r22ed-baseline/$f")"
+            cp "$f" "$RUNNER_TEMP/r22ed-baseline/$f"
+          done
+          python3 - server . <<'R22ED_PATCH'
+          from pathlib import Path
+          import sys,hashlib,json,re,base64
+          mode=sys.argv[1]; root=Path(sys.argv[2])
+          def edit(path, pairs):
+           p=root/path;s=p.read_text()
+           for a,b in pairs:
+            assert s.count(a)==1,(str(p),a[:110],s.count(a));s=s.replace(a,b,1)
+           p.write_text(s)
+          # Shared route change. Only abort a branch within the local, connected main road.
+          rule='engine/js/16b-desk-drift-rules.js' if mode=='server' else 'js/16b-desk-drift-rules.js'
+          edit(rule,[
+           ('const gateCross=garage?prevU>=-.055', '''if(garage&&c.garageRejoinBlocked&&(u<-.035||Math.abs(signed(D.entry,p))>.055))c.garageRejoinBlocked=false;
+            const gateCross=garage?!c.garageRejoinBlocked&&prevU>=-.055'''),
+           ("if(c.bridgeOffSeconds>.18){c.shortcutFailed=(c.shortcutFailed||0)+1;logBridge(race,c,'fall');",'''if(c.bridgeOffSeconds>.18){
+              // R22E-D: the Garage ramp shares the entry arm of the main road. A car that
+              // leaves the narrow deck BEFORE the split may still be driving on that arm.
+              // A validated return is not a completed shortcut and never jumps phase.
+              if(garage&&!c.garageBridgeGate&&u>=0&&u<=.31&&physical>.02){
+               const local=K.nearestTrackWindow(c,D.points,D.entry,.040),prior=K.nearestTrackWindow(old,D.points,D.entry,.040),progress=signed(D.entry,local.p),travel=signed(prior.p,local.p)*D.length;
+               const forward=((c.x-old.x)*Math.cos(D.tangent(local.p))+(c.y-old.y)*Math.sin(D.tangent(local.p)))/physical;
+               if(progress>=-.004&&progress<=.038&&local.distance<=D.laneHalf-12&&prior.distance<=D.laneHalf-8&&travel>=-physical*1.25&&travel<=physical*1.85+2&&forward>=-.25){
+                c.onBridge=false;c.deskExitRamp=false;c.bridgeOffSeconds=0;c.offtrack=false;c.offtrackSeconds=0;c.routePinch=null;c.routeStableP=local.p;c.routeResolvedNear={...local,shortcut:false};c.routeDecision='garage-main-return';c.garageBridgeEntry=null;c.garageBridgeGate=false;c.garageBridgeTravel=0;c.garageRejoinBlocked=true;c.deskTry=false;c.deskRetryUntil=race.time+4;c.shortcutFailed=(c.shortcutFailed||0)+1;logBridge(race,c,'return-main');return true;
+               }
+              }
+              c.shortcutFailed=(c.shortcutFailed||0)+1;logBridge(race,c,'fall');''')])
+          if mode!='server':
+           edit('js/27e-garden-visuals.js',[
+           ('function branchApproach(s){strip(b,s,0,1,t=>s.halfAt(t),()=>0,\'#b8a481\',\'#6d6850\',\'#6d6850\');}', '''function branchApproach(s){
+           // Isolate the branch artwork before erasing the main road footprint. Do not
+           // erase the real road/curbs or change the underlying route/height geometry.
+           const samples=Array.from({length:161},(_,i)=>s.point(i/160)),pad=(s.maxHalf||s.half)+8;
+           const left=Math.floor(Math.min(...samples.map(q=>q.x))-pad),top=Math.floor(Math.min(...samples.map(q=>q.y))-pad);
+           const right=Math.ceil(Math.max(...samples.map(q=>q.x))+pad),bottom=Math.ceil(Math.max(...samples.map(q=>q.y))+pad);
+           const layer=document.createElement('canvas');layer.width=right-left;layer.height=bottom-top;
+           const c=layer.getContext('2d');c.translate(-left,-top);
+           strip(c,s,0,1,t=>s.halfAt(t),()=>0,'#b8a481','#6d6850','#6d6850');
+           c.globalCompositeOperation='destination-out';stroke(c,G.main.s,'#000',G.half*2,true);
+           b.drawImage(layer,left,top);layer.width=layer.height=1;
+          }'''),
+           ("const bridgeAnchor=bridge.point(.18);\nif(!window.TTRCircuitVisuals?.drawSceneModel?.(b,'garden-bridge',bridgeAnchor.x,bridgeAnchor.y)){",'''// Rebuild the deck from the approved shared geometry: the baked model
+          // contains the old multi-board ramps and must not hide this correction.
+          {'''),
+           (" // Plank joints are part of the continuous inclined timber surface.\n for(let t=start+.018;t<end;t+=.028)stroke(b,[onBranch(bridge,t,-bridge.halfAt(t)+2,bridgeHeight(t)),onBranch(bridge,t,bridge.halfAt(t)-2,bridgeHeight(t))],'#805d3c',1.8);",''' // Two boards per ramp: exactly one transverse joint, at the midpoint.
+           const joint=(start+end)/2;stroke(b,[onBranch(bridge,joint,-bridge.halfAt(joint)+2,bridgeHeight(joint)),onBranch(bridge,joint,bridge.halfAt(joint)-2,bridgeHeight(joint))],'#805d3c',2.2);''')])
+           edit('js/30c-season-visuals.js',[
+           ("const url='assets/season1/'+f+'?v=r20q2true3d';", "const url='assets/season1/'+(id==='playroom-panic'&&f==='toy-stack.png'?'toy-stack-r22ed.png?v=r22ed1':f+'?v=r20q2true3d');"),
+           ("function render(id,g,b)",'''// World-space castle: the roof stays the approved model, projected upwards.
+          // Ground shadow and posts are anchored to the existing tunnel collision geometry.
+          function drawPlayroomTunnel(T,g,b,img){
+           const s=T.shortcuts.find(q=>q.tunnel);if(!s||!img?.naturalWidth)return false;
+           const [x,y]=s.tunnelCenter,a=s.tunnelAngle,cs=Math.cos(a),sn=Math.sin(a),lift=s.clearance*.364,thickness=9;
+           const point=(u,v,z=0)=>({x:x+u*cs-v*sn,y:y+u*sn+v*cs-z});
+           const face=(c,pts,color,edge=null)=>{c.beginPath();pts.forEach((p,i)=>i?c.lineTo(p.x,p.y):c.moveTo(p.x,p.y));c.closePath();c.fillStyle=color;c.fill();if(edge){c.strokeStyle=edge;c.lineWidth=1.6;c.stroke();}};
+           const box=(cx,cy,r,angle)=>{const u=Math.cos(angle),v=Math.sin(angle);return [[-r,-r],[r,-r],[r,r],[-r,r]].map(([i,j])=>({x:cx+i*u-j*v,y:cy+i*v+j*u}));};
+           const shade=(p,z)=>p.map(q=>({x:q.x,y:q.y-z}));
+           const corners=[point(-s.tunnelLength/2-9,-s.halfWidth-23),point(s.tunnelLength/2+9,-s.halfWidth-23),point(s.tunnelLength/2+9,s.halfWidth+23),point(-s.tunnelLength/2-9,s.halfWidth+23)];
+           g.save();face(g,corners.map(q=>({x:q.x+6,y:q.y+12})),'rgba(48,35,28,.26)');g.restore();
+           b.save();const posts=T.props.filter(o=>o.colliderOnly&&o.id.startsWith('tunnel-post-')).sort((p,q)=>p.y-q.y);
+           for(const o of posts){const base=box(o.x,o.y,o.r,o.a||a),top=shade(base,lift);for(let i=0;i<4;i++){const j=(i+1)%4;face(b,[base[i],base[j],top[j],top[i]],i%2?'#a8784b':'#785136','#68452e');}face(b,top,'#d7ad71','#8c633d');}
+           const lower=shade(corners,lift),upper=shade(corners,lift+thickness);
+           for(let i=0;i<4;i++){const j=(i+1)%4;face(b,[lower[i],lower[j],upper[j],upper[i]],i%2?'#7d5036':'#a16a42','#61452e');}
+           // The existing deck image is transparent outside the castle. Draw at the
+           // projected roof height, after ground cars; no driveable upper layer is added.
+           b.drawImage(img,0,-lift-thickness,T.world.w,T.world.h);b.restore();return true;
+          }
+          function render(id,g,b)'''),
+           ("if(e?.images.deck?.naturalWidth)b.drawImage(e.images.deck,0,0,T.world.w,T.world.h);", "if(e?.images.deck?.naturalWidth){if(id!=='playroom-panic'||!drawPlayroomTunnel(T,g,b,e.images.deck))b.drawImage(e.images.deck,0,0,T.world.w,T.world.h);}"),
+           ("g.translate(o.x,o.y-(o.bounceBody?",'''// Upright 3D ring stack: its rendered Z axis must never rotate in the
+          // screen plane with the ground yaw. Align the base footprint to the collider.
+          if(id==='playroom-panic'&&o.kind==='toy-stack'){
+           const scale=size/384;g.translate(o.x,o.y);g.fillStyle='rgba(36,38,33,.24)';g.beginPath();g.ellipse(4*scale,10*scale,106*scale,57*scale,0,0,Math.PI*2);g.fill();g.drawImage(img,-192*scale,-226*scale,size,size);g.restore();return;
+          }g.translate(o.x,o.y-(o.bounceBody?''')])
+          # Retain the model, remove only the detached baked shadow. Decode the
+          # known RGBA PNG with the standard library, no extra CI dependency.
+           src=root/'assets/season1/toy-stack.png'
+           if src.exists():
+            import struct,zlib
+            raw=src.read_bytes();assert hashlib.sha256(raw).hexdigest()=='a7264945507f32a27fe87b340f350adb6a4f99c7e8ee1a309659da8ab53c8ef5'
+            pos=8;data=[];header=None
+            while pos<len(raw):
+             size=struct.unpack_from('>I',raw,pos)[0];kind=raw[pos+4:pos+8];payload=raw[pos+8:pos+8+size];pos+=size+12
+             if kind==b'IHDR':header=payload
+             if kind==b'IDAT':data.append(payload)
+            w,h,depth,color,comp,filt,inter=struct.unpack('>IIBBBBB',header);assert (w,h,depth,color,comp,filt,inter)==(384,384,8,6,0,0,0)
+            scan=zlib.decompress(b''.join(data));stride=w*4;prev=bytearray(stride);result=[];removed=0
+            def paeth(a,b,c):
+             p=a+b-c;pa,pb,pc=abs(p-a),abs(p-b),abs(p-c);return a if pa<=pb and pa<=pc else b if pb<=pc else c
+            for y in range(h):
+             offset=y*(stride+1);f=scan[offset];row=bytearray(scan[offset+1:offset+1+stride]);assert f<=4
+             for x in range(stride):
+              a=row[x-4] if x>=4 else 0;b=prev[x];c=prev[x-4] if x>=4 else 0
+              row[x]=(row[x]+(0 if f==0 else a if f==1 else b if f==2 else (a+b)//2 if f==3 else paeth(a,b,c)))&255
+             prev=row[:]
+             if y>=240:
+              for x in range(0,stride,4):
+               if row[x:x+3]==bytes((28,37,42)) and row[x+3]:row[x:x+4]=bytes(4);removed+=1
+             result.append(b'\0'+row)
+            assert removed==7356,removed
+            def chunk(kind,payload):return struct.pack('>I',len(payload))+kind+payload+struct.pack('>I',zlib.crc32(kind+payload)&0xffffffff)
+            (root/'assets/season1/toy-stack-r22ed.png').write_bytes(raw[:8]+chunk(b'IHDR',header)+chunk(b'IDAT',zlib.compress(b''.join(result),9))+chunk(b'IEND',b''))
+          if mode=='server':
+           edit('server.js',[("networkRevision:'R22C-binary-v1',gameplayRevision:'R22E-C'","networkRevision:'R22C-binary-v1',gameplayRevision:'R22E-D'"),("type:'hello',release:RELEASE,gameplayRevision:'R22E-C'","type:'hello',release:RELEASE,gameplayRevision:'R22E-D'")])
+           p=root/'engine/manifest.json';m=json.loads(p.read_text());n='16b-desk-drift-rules.js';m['modules'][n]=hashlib.sha256((root/'engine/js'/n).read_bytes()).hexdigest();p.write_text(json.dumps(m,indent=2)+'\n')
+          elif mode=='client':
+           edit('js/06-game-legacy.js',[("d.gameplayRevision==='R22E-C'","d.gameplayRevision==='R22E-D'"),("wireRevision:'R22E-C'","wireRevision:'R22E-D'")]);p=root/'js/06-game-legacy.js';p.write_text(p.read_text().replace('richiesto R22E-C.','richiesto R22E-D.'))
+          R22ED_PATCH
+          node --check server.js
+          node --check engine/js/16b-desk-drift-rules.js
+          cat > verify-r22ed.cjs <<'R22ED_TEST'
+          'use strict';
+          const {test}=require('node:test'),a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+          const dir=process.env.TTR_RULES||path.join(__dirname,'engine/js');
+          const ctx=vm.createContext({console,Math});ctx.window=ctx;
+          for(const f of ['01-core.js','16-desk-drift-track.js','20-garage-grid.js','16b-desk-drift-rules.js'])vm.runInContext(fs.readFileSync(path.join(dir,f),'utf8'),ctx,{filename:f});
+          const D=ctx.TTRGarageTrack,K=ctx.TTRCore,R=ctx.TTRGarageRules;
+          function trial(u,side,{gate=false,oldJump=false}={}){const center=D.shortcutPoint(u),angle=D.shortcutTangent(),nx=-Math.sin(angle),ny=Math.cos(angle),q={x:center.x+nx*side,y:center.y+ny*side};const main=K.nearestTrackWindow(q,D.points,D.entry,.04),heading=D.tangent(main.p);const c={...q,id:0,a:heading,p:D.entry+(D.exit-D.entry)*u,routeStableP:D.entry+(D.exit-D.entry)*u,speed:260,flags:[true,true,false],lapsCompleted:1,onBridge:true,garageBridgeGate:gate,bridgeOffSeconds:.181,garageBridgePrevU:u,garageBridgeTravel:120,lastValidPosition:{...D.point(D.entry-.03),p:D.entry-.03,laps:1,flags:[true,true,false],a:D.tangent(D.entry-.03)},garageBridgeEntry:{...D.point(D.entry-.03),p:D.entry-.03,laps:1,flags:[true,true,false]},width:27,length:42,shortcutEntered:1,shortcutCompleted:0};const old={x:c.x-Math.cos(heading)*(oldJump?200:3),y:c.y-Math.sin(heading)*(oldJump?200:3)};let reasons=[];let race={time:30,player:c,cars:[c]};const ok=R.environment(c,old,1/60,race,(_,reason)=>reasons.push(reason),{sfx(){}});return {c,ok,reasons,race,main};}
+          test('garage: local main-road return before split, no teleport or shortcut credit',()=>{let x=trial(.21,-52);a.equal(x.ok,true);a.equal(x.c.onBridge,false);a.equal(x.c.shortcutCompleted,0);a.equal(x.c.shortcutFailed,1);a.equal(x.c.lapsCompleted,1);a.equal(x.c.routeStableP,x.main.p);a.equal(x.c.routeDecision,'garage-main-return');a.equal(x.c.garageRejoinBlocked,true);a.equal(x.race.bridgeEvents[0].kind,'return-main');a.deepEqual(x.reasons,[]);});
+          test('garage: actual off-road fall, after split, committed midgate and teleport still penalized',()=>{for(const x of [trial(.21,-230),trial(.56,70),trial(.21,-52,{gate:true}),trial(.21,-52,{oldJump:true})]){a.equal(x.ok,false,JSON.stringify(x.c));a.deepEqual(x.reasons,['garage-bridge-fall']);a.equal(x.c.shortcutCompleted,0);}});
+          test('garage: narrow valid bridge retains normal progress',()=>{const x=trial(.21,0);a.equal(x.ok,true);a.equal(x.c.onBridge,true);a.equal(x.c.shortcutCompleted,0);a.deepEqual(x.reasons,[]);});
+          R22ED_TEST
+          node --test verify-r22ed.cjs verify-r22ec.cjs verify-r22eb.cjs
+
       - name: Test mirati R22E-A - collisioni e telemetria 12 circuiti
         working-directory: ${{ runner.temp }}/r22c1
         run: node --test verify-r22e.cjs
@@ -482,7 +614,7 @@ jobs:
           node - "$RUNNER_TEMP/r22d3-health.json" <<'NODE'
           const a=require('node:assert/strict'),h=require(process.argv[2]);
           a.equal(h.ok,true);a.equal(h.release,'R22C.1-candidate');
-          a.equal(h.hostingRevision,'R22C.1-candidate');a.equal(h.gameplayRevision,'R22E-C');a.equal(h.wsAdmission.revision,'R22D.3-origin-guard');
+          a.equal(h.hostingRevision,'R22C.1-candidate');a.equal(h.gameplayRevision,'R22E-D');a.equal(h.wsAdmission.revision,'R22D.3-origin-guard');
           a.equal(h.engine,'R22C.1-engine-candidate');a.equal(h.protocol,'ttr-r16a-2');
           a.equal(h.tracks.length,12);a.equal(h.vehicles,20);a.equal(h.tickHz,60);a.equal(h.snapshotHz,20);a.equal(h.limits.activeRaces,1);
           NODE
@@ -525,10 +657,10 @@ jobs:
           set -euo pipefail
           test "$GITHUB_REF" = 'refs/heads/deploy-r22c1'
           for f in server.js engine.cjs engine/manifest.json engine/js/09d-race-collision-logic.js engine/js/27c-garden-engine-adapter.js engine/js/19-environment-events.js engine/js/06-game-legacy.js engine/js/16b-desk-drift-rules.js snapshot-wire.js engine/js/17b-bagno-sprint-rules.js engine/js/30b-season-rules.js; do
-            base="$RUNNER_TEMP/r22ec-baseline/$f"
+            base="$RUNNER_TEMP/r22ed-baseline/$f"
             patched="$RUNNER_TEMP/r22c1/$f"
             if ! cmp -s "$f" "$base" && ! cmp -s "$f" "$patched"; then
-              echo "::error::File divergente da R22E-B/C: $f; installazione annullata."
+              echo "::error::File divergente da R22E-C/D: $f; installazione annullata."
               exit 1
             fi
           done
@@ -537,11 +669,11 @@ jobs:
             git add -- "$f"
           done
           if git diff --cached --quiet; then
-            echo 'Patch R22E-C gia installata.'
+            echo 'Patch R22E-D gia installata.'
           else
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git commit -m 'R22E-C: continuita locale, delta Market e recuperi CPU'
+            git commit -m 'R22E-D: rientro Garage su carreggiata valida'
             git push origin HEAD:refs/heads/deploy-r22c1
           fi
-          echo 'Server R22E-C pronto per il deploy Altare.'
+          echo 'Server R22E-D pronto per il deploy Altare.'
