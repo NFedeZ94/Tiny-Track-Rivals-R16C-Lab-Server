@@ -1,0 +1,81 @@
+name: R22D - Verifica e prepara server R22C.1
+
+on:
+  push:
+    branches: [deploy-r22c1]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ttr-deploy-r22c1
+  cancel-in-progress: false
+
+jobs:
+  prepare-server:
+    if: github.ref == 'refs/heads/deploy-r22c1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verifica ed estrai ZIP originale
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'c3d1e048b3168fcd69fc98e94d88d48852e8bd1d6ad85636f099592571616c40  TTR-R22C1-SERVER-CANDIDATE.zip' | sha256sum -c -
+          unzip -tq TTR-R22C1-SERVER-CANDIDATE.zip
+          mkdir -p "$RUNNER_TEMP/r22c1"
+          unzip -oq TTR-R22C1-SERVER-CANDIDATE.zip -d "$RUNNER_TEMP/r22c1"
+          cd "$RUNNER_TEMP/r22c1"
+          test "$(cat engine/version.txt)" = 'R22C.1-engine-candidate'
+          node -e "const assert=require('node:assert/strict'); const e=require('./engine.cjs'); assert.equal(e.TRACKS.length,12); assert.equal(e.roster().length,20);"
+
+      - name: Test mirati R22C
+        working-directory: ${{ runner.temp }}/r22c1
+        run: npm run test:candidate
+
+      - name: Test aggiuntivi R22C.1
+        working-directory: ${{ runner.temp }}/r22c1
+        run: npm run test:revision
+
+      - name: Suite storica bloccante
+        working-directory: ${{ runner.temp }}/r22c1
+        timeout-minutes: 15
+        run: npm test
+
+      - name: Avvio reale e controllo Health locale
+        working-directory: ${{ runner.temp }}/r22c1
+        shell: bash
+        run: |
+          set -euo pipefail
+          PORT=18080 NODE_ENV=production TTR_MAX_ACTIVE_RACES=1 TTR_COMPACT_SNAPSHOTS=1 node server.js > "$RUNNER_TEMP/r22c1-start.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; cat "$RUNNER_TEMP/r22c1-start.log"' EXIT
+          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:18080/health > "$RUNNER_TEMP/r22c1-health.json"
+          node -e 'const a=require("node:assert/strict"),h=require(process.argv[1]);a.equal(h.ok,true);a.equal(h.release,"R22C.1-candidate");a.equal(h.engine,"R22C.1-engine-candidate");a.equal(h.tracks.length,12);a.equal(h.vehicles,20);a.equal(h.tickHz,60);a.equal(h.snapshotHz,20);a.equal(h.limits.activeRaces,1);console.log(JSON.stringify(h,null,2));' "$RUNNER_TEMP/r22c1-health.json"
+
+      - name: Installa sorgenti verificati solo nel branch di deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = 'refs/heads/deploy-r22c1'
+          rm -rf engine
+          unzip -oq TTR-R22C1-SERVER-CANDIDATE.zip -d .
+          git add -A -- engine
+          while IFS= read -r file; do
+            git add -- "$file"
+          done < <(unzip -Z1 TTR-R22C1-SERVER-CANDIDATE.zip)
+          if git diff --cached --quiet; then
+            echo 'Sorgenti gia allineati.'
+          else
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m 'R22D: installa server R22C.1 verificato'
+            git push origin HEAD:refs/heads/deploy-r22c1
+          fi
+          echo 'Branch pronto per il collaudo su Altare.'
