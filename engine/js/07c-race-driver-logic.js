@@ -65,7 +65,7 @@ if(race?.mode==='online'&&onlineSession?.host&&c.id!==0){const net=onlineHostInp
  }
  if(c.bridgeMissActive||c.respawnGrace>0||c.p>.82||c.p<.50)c.tryShortcut=false;
  let target=trackPoint(mod(c.p+[.021,.025,.027][level],1));
- if(c.onBridge){const b=K.shortcutNearest(c);target=K.shortcutPoint(Math.min(1,b.t+.075));if(b.t>.96)target=trackPoint(mod(K.shortcutTo+.025,1));}
+ if(c.onBridge){const b=K.shortcutNearest(c);target=K.shortcutPoint(Math.min(1,b.t+.075));if(b.t>.88){const end=K.shortcutPoint(1),a=K.breakfastBridge.angle;target={x:end.x+Math.cos(a)*65,y:end.y+Math.sin(a)*65};}}
  else if(c.tryShortcut&&ramp&&inZone){const along=(c.x-ramp.x)*Math.cos(ramp.a)+(c.y-ramp.y)*Math.sin(ramp.a);const lead=along< -105?-90:38,offset=c.rampAimOffset||0;target={x:ramp.x+Math.cos(ramp.a)*lead-Math.sin(ramp.a)*offset,y:ramp.y+Math.sin(ramp.a)*lead+Math.cos(ramp.a)*offset};}
  else if(ramp&&c.p>.54&&c.p<.67){const phase=mod(c.p+.027,1),a=K.tangent(phase),nx=-Math.sin(a),ny=Math.cos(a);const ref=trackPoint(K.shortcutFrom),ra=K.tangent(K.shortcutFrom);const side=(ref.x-ramp.x)*-Math.sin(ra)+(ref.y-ramp.y)*Math.cos(ra)>=0?1:-1;const weight=clamp((phase-.55)/.03,0,1)*clamp((.675-phase)/.035,0,1);target={x:target.x+nx*side*82*weight,y:target.y+ny*side*82*weight};}
  // Avoid tall objects ahead without routing through the grass.
@@ -108,6 +108,9 @@ if(race?.mode==='online'&&onlineSession?.host&&c.id!==0){const net=onlineHostInp
    if(race.trackId==='desk-drift')return window.TTRDeskRules.drive(c,race,s);
    if(race.trackId==='garage-grid')return window.TTRGarageRules.drive(c,race,s);
    if(race.trackId==='giardino-mini-gp')return window.TTRGardenRules.drive(c,race,s,props);
+   if(race.trackId==='market-rush')return window.TTRMarketRules.drive(c,race,s,props);
+   if(window.TTRSeason?.has(race.trackId)){const boss=race.careerBoss===true&&race.trackId==='lab-finale'&&c.profile.id==='neon';return window.TTRSeason.get(race.trackId).rules.drive(c,race,boss?skillProfiles[2]:s,props);}
+   if(race.trackId==='sofa-loop')return window.TTRSofaRules.drive(c,race,s,props);
    if(hardLevel&&!c.aiPersonality)c.aiPersonality=['aggressive','technical','strategic'][((c.id-1)%3+3)%3];
    const recovery=c.breakfastCupRecovery;
    if(race.mode!=='online'&&race.trackId==='colazione-turbo'&&recovery&&recovery.until>race.time&&recovery.lap===c.lapsCompleted&&recovery.round===race.elim?.round&&recovery.recoveries===(c.shortcutRespawns||0)&&!(c.respawnGrace>0)){
@@ -117,6 +120,7 @@ if(race?.mode==='online'&&onlineSession?.host&&c.id!==0){const net=onlineHostInp
      const cap=Math.min(c.profile.max, v>1.15?70:v>.60?105:165),brake=c.speed>cap+14;
      return {steer,gas:!brake&&c.speed<cap,brake};
    }
+   if(c.bridgeFallAudit?.breakfastJumpMiss){const safe=c.bridgeFallAudit.safe,near=K.nearestTrackWindow(c,points,safe.p,.065),target=trackPoint(clamp(near.p+.008,K.shortcutFrom-.075,K.shortcutFrom+.075)),d=angleDiff(Math.atan2(target.y-c.y,target.x-c.x),c.a);return {steer:clamp(d*s.steer,-1,1),gas:true,brake:false};}
    const r=ramp(),inZone=c.p>.515&&c.p<.63,visit=(race.elim?.round||0)+':'+c.lapsCompleted;
    if(r&&inZone&&c.shortcutDecisionLap!==visit&&!c.bridgeMissActive){
      c.shortcutDecisionLap=visit;
@@ -134,8 +138,8 @@ if(race?.mode==='online'&&onlineSession?.host&&c.id!==0){const net=onlineHostInp
    let target=linePoint(phase,cupZone?Math.min(.15,s.line):s.line),plannedBranch=false;
    if(cupZone){c.aiPassUntil=0;c.aiPassCooldown=Math.max(c.aiPassCooldown||0,race.time+.5);}
    const a=K.tangent(phase),nx=-Math.sin(a),ny=Math.cos(a);
-   if(c.onBridge){const b=K.shortcutNearest(c);target=K.shortcutPoint(Math.min(1,b.t+.075));if(b.t>.96)target=trackPoint(mod(K.shortcutTo+.025,1));plannedBranch=true;}
-   else if(c.tryShortcut&&r&&inZone){const along=(c.x-r.x)*Math.cos(r.a)+(c.y-r.y)*Math.sin(r.a),lead=along< -105?-90:38,off=c.rampAimOffset||0;target={x:r.x+Math.cos(r.a)*lead-Math.sin(r.a)*off,y:r.y+Math.sin(r.a)*lead+Math.cos(r.a)*off};plannedBranch=true;}
+   if(c.onBridge){const b=K.shortcutNearest(c);target=K.shortcutPoint(Math.min(1,b.t+(c.bridgeTakeoff?.19:.14)));if(b.t>.88){const end=K.shortcutPoint(1),a=K.breakfastBridge.angle;target={x:end.x+Math.cos(a)*65,y:end.y+Math.sin(a)*65};}plannedBranch=true;}
+   else if(c.tryShortcut&&r&&inZone){const along=(c.x-r.x)*Math.cos(r.a)+(c.y-r.y)*Math.sin(r.a),lead=along< -105?-90:38,clearance=Math.max(2,K.breakfastBridge.toeHalf-(c.width||32)*.5-5),off=clamp(c.rampAimOffset||0,-clearance,clearance);target={x:r.x+Math.cos(r.a)*lead-Math.sin(r.a)*off,y:r.y+Math.sin(r.a)*lead+Math.cos(r.a)*off};plannedBranch=true;}
    else if(r&&c.p>.54&&c.p<.67){const ref=trackPoint(K.shortcutFrom),ra=K.tangent(K.shortcutFrom),side=(ref.x-r.x)*-Math.sin(ra)+(ref.y-r.y)*Math.cos(ra)>=0?1:-1;const weight=clamp((phase-.55)/.03,0,1)*clamp((.675-phase)/.035,0,1);target={x:target.x+nx*side*82*weight,y:target.y+ny*side*82*weight};plannedBranch=true;}
    let obstacle=null,offset=0,blocked=false;
    if(!plannedBranch){

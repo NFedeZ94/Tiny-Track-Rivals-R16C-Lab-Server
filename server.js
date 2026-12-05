@@ -1,13 +1,14 @@
 'use strict';
-const http=require('node:http'),crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:path'),{performance}=require('node:perf_hooks');
+const http=require('node:http'),crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:path'),{performance,monitorEventLoopDelay}=require('node:perf_hooks');
 const {BUILD,TRACKS,makeFactory,roster}=require('./engine.cjs');
 const {acceptWebSocket}=require('./ws-lite');
 const Wire=require('./snapshot-wire');
-const RELEASE='R16C.4-garden-lab',PROTOCOL='ttr-r16a-2',DT=1000/60,SNAPSHOT=50;
+const Binary=require('./snapshot-binary');
+const RELEASE='R22C.1-candidate',PROTOCOL='ttr-r16a-2',DT=1000/60,SNAPSHOT=50;
 const ROSTER=roster();
 const CAP=[2,4,6,8],ALPHABET='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 // R16C host lab: conservative defaults; change only after a measured load test.
-const HOSTING_REVISION='R16C.4-garden-lab';
+const HOSTING_REVISION='R22C.1-candidate';
 function boundedEnv(name,fallback,min,max){const raw=process.env[name];if(raw===undefined||raw==='')return fallback;if(!/^\d+$/.test(raw))throw Error('Invalid '+name);const n=Number(raw);if(!Number.isSafeInteger(n)||n<min||n>max)throw Error('Out of range '+name);return n;}
 const MAX_ROOMS=10,MAX_PEERS=120,MAX_QUEUE=40;
 const {chooseCandidates,weightedDraw}=require('./public-vote');
@@ -17,9 +18,10 @@ function createService({factory=makeFactory(),origins=[],allowNoOrigin=false,res
  if(!Number.isInteger(maxActive)||maxActive<1||maxActive>10)throw Error('Invalid maxActive');
  const MAX_ACTIVE=maxActive;
  if(!Number.isInteger(voteMs)||voteMs<0||voteMs>60000||!Number.isInteger(spinMs)||spinMs<0||spinMs>15000||!Number.isInteger(resultMs)||resultMs<0||resultMs>120000)throw Error('Invalid lobby timing');
+ let closing=false,closePromise=null; const eventLoopDelay=monitorEventLoopDelay({resolution:10});eventLoopDelay.enable();
  let lastUtil=performance.eventLoopUtilization(),lastCpu=process.cpuUsage(),lastHealthAt=performance.now();
- const hostMetrics={eventLoopUtilization:0,cpuMsPerSec:0,rssBytes:0,heapUsedBytes:0,admissionRejected:0,snapshotPayloadBytes:0,fullSnapshotsSent:0,deltaSnapshotsSent:0,inputs:0};
- const healthTimer=setInterval(()=>{const now=performance.now(),u=performance.eventLoopUtilization(lastUtil),c=process.cpuUsage(lastCpu),mem=process.memoryUsage();hostMetrics.eventLoopUtilization=+u.utilization.toFixed(3);hostMetrics.cpuMsPerSec=+((c.user+c.system)/Math.max(1,now-lastHealthAt)).toFixed(2);hostMetrics.rssBytes=mem.rss;hostMetrics.heapUsedBytes=mem.heapUsed;lastUtil=performance.eventLoopUtilization();lastCpu=process.cpuUsage();lastHealthAt=now;},1000);healthTimer.unref();
+ const hostMetrics={eventLoopUtilization:0,cpuMsPerSec:0,rssBytes:0,heapUsedBytes:0,admissionRejected:0,snapshotPayloadBytes:0,fullSnapshotsSent:0,deltaSnapshotsSent:0,binarySnapshotsSent:0,binaryPayloadBytes:0,inputs:0};
+ const healthTimer=setInterval(()=>{const now=performance.now(),u=performance.eventLoopUtilization(lastUtil),c=process.cpuUsage(lastCpu),mem=process.memoryUsage();hostMetrics.eventLoopUtilization=+u.utilization.toFixed(3);hostMetrics.cpuMsPerSec=+((c.user+c.system)/Math.max(1,now-lastHealthAt)).toFixed(2);hostMetrics.eventLoopP95Ms=+(eventLoopDelay.percentile(95)/1e6).toFixed(2);hostMetrics.eventLoopMaxMs=+(eventLoopDelay.max/1e6).toFixed(2);eventLoopDelay.reset();hostMetrics.rssBytes=mem.rss;hostMetrics.heapUsedBytes=mem.heapUsed;lastUtil=performance.eventLoopUtilization();lastCpu=process.cpuUsage();lastHealthAt=now;},1000);healthTimer.unref();
  const peers=new Set(),rooms=new Map(),allowed=new Set(origins),counters={steps:0,snapshots:0,engineErrors:0,overloads:0,rejected:0,maxBatchMs:0,maxDebtMs:0,disconnects:0,reconnects:0,resumeExpired:0};
  const sessions=new Map(),queue=[],startQueue=[]; let queueAt=0;
  const cpuQuota=()=>{try{return fs.readFileSync('/sys/fs/cgroup/cpu.max','utf8').trim();}catch{return null;}};
@@ -32,18 +34,26 @@ function createService({factory=makeFactory(),origins=[],allowNoOrigin=false,res
   // All deltas are computed from the exact rounded JSON wire representation, never the physics state.
   const canonical=JSON.parse(data.toString()).state,previous=r.lastWireState;
   const keyframe=!previous||r.metrics.snapshots%20===1||!!state.finished;
-  let delta=null;
+  let delta=null,deltaObject=null;
   if(!keyframe&&[...r.players.values()].some(p=>p.deltaSnapshots&&p.ws&&p.lastWireTick===previous.tick)){
    const patch=Wire.build(previous,canonical);
-   if(patch){const bytes=Buffer.from(JSON.stringify(patch));if(bytes.length<data.length)delta=bytes;}
+   if(patch){const bytes=Buffer.from(JSON.stringify(patch));if(bytes.length<data.length){delta=bytes;deltaObject=patch;}}
+  }
+  let binaryFull=null,binaryDelta=null;
+  if([...r.players.values()].some(p=>p.binarySnapshots&&p.ws)){
+   try{if(delta)binaryDelta=Buffer.from(Binary.encode(deltaObject));if(!delta||[...r.players.values()].some(p=>p.binarySnapshots&&p.ws&&p.lastWireTick!==previous?.tick))binaryFull=Buffer.from(Binary.encode({type:'snapshot',state:canonical}));}catch{/* JSON fallback */}
   }
   r.metrics.snapshotBytes+=data.length;
   for(const p of r.players.values()){
    if(!p.ws||p.ws.closed||p.ws.closing)continue;
    if(p.ws.socket.writableLength>24000){r.metrics.skippedSlowPeers++;continue;}
    const useDelta=!!(delta&&p.deltaSnapshots&&p.lastWireTick===previous.tick);
-   const bytes=useDelta?delta:data;
-   p.ws.frame(1,bytes);p.lastWireTick=canonical.tick;
+   const jsonBytes=useDelta?delta:data;
+   const candidate=p.binarySnapshots?(useDelta?binaryDelta:binaryFull):null;
+   const binary=!!(candidate&&candidate.length<jsonBytes.length);
+   const bytes=binary?candidate:jsonBytes;
+   p.ws.frame(binary?2:1,bytes);
+   if(binary){hostMetrics.binarySnapshotsSent++;hostMetrics.binaryPayloadBytes+=bytes.length;}p.lastWireTick=canonical.tick;
    hostMetrics.snapshotPayloadBytes+=bytes.length;r.metrics.wirePayloadBytes+=bytes.length;
    if(useDelta){hostMetrics.deltaSnapshotsSent++;r.metrics.wireDeltaFrames++;}else{hostMetrics.fullSnapshotsSent++;r.metrics.wireFullFrames++;}
   }
@@ -82,12 +92,12 @@ function createService({factory=makeFactory(),origins=[],allowNoOrigin=false,res
  function detach(p){const r=p.room;if(!r)return;p.detachedUntil=Date.now()+resumeMs;p.pendingInput=null;counters.disconnects++;if(!r.sim){p.ready=false;cancelRound(r);}if(r.sim&&!r.finished){try{r.sim.suspend(p.slot);}catch(e){engineFail(r,e);return;}}broadcast(r,{type:'player_disconnected',slot:p.slot,resumeMs,replacedByCpu:!!r.sim&&!r.finished});publish(r);readyToRun(r);}
  function resume(p,d){if(p.room||p.queued)return error(p,'Esci prima dalla sala o dalla coda.');const old=typeof d.token==='string'&&d.token.length===64?sessions.get(d.token):null;const r=old?.room;if(!r||r.code!==String(d.code??'').trim().toUpperCase()||(!old.ws&&old.detachedUntil<=Date.now())){send(p,{type:'resume_rejected',message:'Sessione scaduta o non valida.'});return;}
   // A fresh connection can replace a half-open socket; stale callbacks cannot detach the new one.
-  const prior=old.ws;peers.delete(p);peers.delete(old);old.ws=p.ws;old.deltaSnapshots=!!p.deltaSnapshots;old.lastWireTick=null;old.windowAt=p.windowAt;old.count=p.count;old.detachedUntil=0;old.pendingInput=null;peers.add(old);if(prior&&prior!==old.ws)prior.close(1008,'session replaced');
+  const prior=old.ws;peers.delete(p);peers.delete(old);old.ws=p.ws;old.deltaSnapshots=!!p.deltaSnapshots;old.binarySnapshots=!!p.binarySnapshots;old.lastWireTick=null;old.windowAt=p.windowAt;old.count=p.count;old.detachedUntil=0;old.pendingInput=null;peers.add(old);if(prior&&prior!==old.ws)prior.close(1008,'session replaced');
   try{if(r.sim&&!r.finished)r.sim.resume(old.slot);counters.reconnects++;send(old,{type:'resumed',code:r.code,slot:old.slot,host:r.host===old,lastSeq:old.seq,running:!!r.running,finished:!!r.finished,track:r.track,capacity:r.capacity,members:r.grid??members(r),loaded:old.loaded});send(old,roomState(r));if(r.sim){if(!r.running&&!r.finished&&!old.loaded)send(old,{type:'start',track:r.track,capacity:r.capacity,members:r.grid,engine:BUILD});const state=r.sim.state();state.inputAcks=Array.from({length:r.capacity},(_,i)=>r.players.get(i)?.appliedSeq??-1);state.server={...r.metrics,debtMs:r.accum??0};send(old,{type:'snapshot',state});if(r.finished){sendDiagnostics(r,old);send(old,{type:'finish',results:r.sim.results()});}}broadcast(r,{type:'player_reconnected',slot:old.slot});publish(r);readyToRun(r);}catch(e){engineFail(r,e);}return old;
  }
  function startRace(r,now){try{r.sim=factory({track:r.track,capacity:r.capacity,members:members(r)});r.grid=members(r);r.lastWireState=null;for(const x of r.players.values())x.lastWireTick=null;r.metrics={steps:0,snapshots:0,maxBatchMs:0,maxDebtMs:0,batchMs:0,batches:0,avgStepMs:null,batchPerStepP95Ms:null,loopP95Ms:null,loopMaxMs:0,snapshotBuildMs:0,maxSnapshotBuildMs:0,snapshotBytes:0,wirePayloadBytes:0,wireDeltaFrames:0,wireFullFrames:0,skippedSlowPeers:0,skippedSnapshots:0,coalescedInputs:0,appliedInputs:0,inputQueueP95Ms:null,cpuMsPerSec:null,overloadWarnings:0};r.samples={step:[],loop:[],input:[]};r.avgStep=1;r.createdSim=now;for(const x of r.players.values()){x.loaded=false;x.seq=-1;x.appliedSeq=-1;x.pendingInput=null;x.itemResults=new Map();x.lastItemId=0;x.itemAt=0;}broadcast(r,{type:'start',track:r.track,capacity:r.capacity,members:r.grid,engine:BUILD});publish(r);}catch(e){engineFail(r,e);}}
  function receive(p,raw){const now=Date.now();if(now-p.windowAt>=1000){p.windowAt=now;p.count=0;}if(++p.count>120){p.ws.close(1008,'rate limit');return;}let d;try{d=JSON.parse(raw);}catch{return error(p,'JSON non valido.');}if(!d||Array.isArray(d)||typeof d!=='object')return error(p,'Messaggio non valido.');
-  if(d.type==='snapshot_mode'){if(!p.room){p.deltaSnapshots=d.mode==='delta-v1';p.lastWireTick=null;}return;}
+  if(d.type==='snapshot_mode'){if(!p.room){p.binarySnapshots=d.mode==='binary-v1';p.deltaSnapshots=p.binarySnapshots||d.mode==='delta-v1';p.lastWireTick=null;}return;}
   if(d.type==='snapshot_resync'){if(now-(p.lastResyncAt||0)>=1000){p.lastResyncAt=now;p.lastWireTick=null;}return;}
   if(d.type==='resume')return resume(p,d);
   if(d.type==='ping'){if(Number.isSafeInteger(d.seq))send(p,{type:'pong',seq:d.seq});return;}
@@ -111,8 +121,8 @@ function createService({factory=makeFactory(),origins=[],allowNoOrigin=false,res
   if(d.type==='action'&&d.action==='item'){if(!Number.isSafeInteger(d.id)||d.id<1)return error(p,'ID azione non valido.');const results=p.itemResults??=new Map();if(results.has(d.id))return send(p,results.get(d.id));if(d.id<=(p.lastItemId||0))return send(p,{type:'action_ack',id:d.id,ok:false,reason:'expired'});p.lastItemId=d.id;let outcome;if(!r.running||r.finished)outcome={ok:false,reason:'not_running'};else if(now-(p.itemAt||0)<100)outcome={ok:false,reason:'rate_limit'};else{p.itemAt=now;outcome=r.sim.item(p.slot,['turbo','oil','claw'].includes(d.expected)?d.expected:null)||{ok:false,reason:'unknown'};}const ack={type:'action_ack',id:d.id,...outcome};results.set(d.id,ack);if(results.size>64)results.delete(results.keys().next().value);return send(p,ack);}
   return error(p,'Comando non disponibile.');
  }
- const server=http.createServer((req,res)=>{const p=req.url?.split('?')[0];res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');if(req.method!=='GET'){res.writeHead(405);return res.end();}if(p==='/health'){res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({ok:true,release:RELEASE,hostingRevision:HOSTING_REVISION,protocol:PROTOCOL,engine:BUILD,tracks:TRACKS,vehicles:20,tickHz:60,snapshotHz:20,cpuQuota:cpuQuota(),rooms:rooms.size,active:active(),connectedPeers:peers.size,queued:queue.length,waitingStarts:startQueue.length,limits:{rooms:MAX_ROOMS,activeRaces:MAX_ACTIVE,maxPeers:MAX_PEERS,maxQueue:MAX_QUEUE,resumeMs},hostMetrics:{...hostMetrics,compactSnapshots},counters}));}if(p==='/'||p==='/test'){res.setHeader('Content-Type','text/html; charset=utf-8');res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' wss: ws:; base-uri 'none'; frame-ancestors 'none'");return res.end(fs.readFileSync(path.join(__dirname,'test.html')));}res.writeHead(404);res.end('Not found');});
- server.on('upgrade',(req,socket,head)=>{const origin=req.headers.origin;if(req.url!=='/ws-r16'||(!(allowNoOrigin&&!origin)&&!allowed.has(origin))||peers.size>=MAX_PEERS){socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');return;}let p={ws:null,room:null,slot:null,windowAt:Date.now(),count:0,seq:-1};const ws=acceptWebSocket(req,socket,head,{onMessage:raw=>{if(p.ws!==ws)return;const replacement=receive(p,raw);if(replacement?.ws===ws)p=replacement;},onClose:()=>{if(p.ws!==ws)return;peers.delete(p);p.ws=null;unqueue(p);detach(p);}});if(!ws)return;p.ws=ws;peers.add(p);send(p,{type:'hello',release:RELEASE,protocol:PROTOCOL,engine:BUILD,authority:'server',tracks:TRACKS,capacity:CAP,roster:ROSTER,resumeMs,features:['public_rooms','lobby_config','capacity_change','rtt_ping','resume','race_metrics','action_ack','authoritative_laps','full_recovery_diagnostics','snapshot_delta_v1','public_queue_v2','track_vote_v1','public_rounds_v1']});});
+ const server=http.createServer((req,res)=>{const p=req.url?.split('?')[0];res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');if(req.method!=='GET'){res.writeHead(405);return res.end();}if(p==='/health'){if(closing)res.statusCode=503;res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({ok:!closing,release:RELEASE,hostingRevision:HOSTING_REVISION,networkRevision:'R22C-binary-v1',protocol:PROTOCOL,engine:BUILD,tracks:TRACKS,vehicles:20,tickHz:60,snapshotHz:20,cpuQuota:cpuQuota(),rooms:rooms.size,active:active(),connectedPeers:peers.size,queued:queue.length,waitingStarts:startQueue.length,limits:{rooms:MAX_ROOMS,activeRaces:MAX_ACTIVE,maxPeers:MAX_PEERS,maxQueue:MAX_QUEUE,resumeMs},hostMetrics:{...hostMetrics,compactSnapshots},counters}));}if(p==='/'||p==='/test'){res.setHeader('Content-Type','text/html; charset=utf-8');res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' wss: ws:; base-uri 'none'; frame-ancestors 'none'");return res.end(fs.readFileSync(path.join(__dirname,'test.html')));}res.writeHead(404);res.end('Not found');});
+ server.on('upgrade',(req,socket,head)=>{if(closing){socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');return;}const origin=req.headers.origin;if(req.url!=='/ws-r16'||(!(allowNoOrigin&&!origin)&&!allowed.has(origin))||peers.size>=MAX_PEERS){socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');return;}let p={ws:null,room:null,slot:null,windowAt:Date.now(),count:0,seq:-1};const ws=acceptWebSocket(req,socket,head,{onMessage:raw=>{if(p.ws!==ws)return;const replacement=receive(p,raw);if(replacement?.ws===ws)p=replacement;},onClose:()=>{if(p.ws!==ws)return;peers.delete(p);p.ws=null;unqueue(p);detach(p);}});if(!ws)return;p.ws=ws;peers.add(p);send(p,{type:'hello',release:RELEASE,protocol:PROTOCOL,engine:BUILD,authority:'server',tracks:TRACKS,capacity:CAP,roster:ROSTER,resumeMs,features:['public_rooms','lobby_config','capacity_change','rtt_ping','resume','race_metrics','action_ack','authoritative_laps','full_recovery_diagnostics','snapshot_delta_v1','snapshot_binary_v1','public_queue_v2','track_vote_v1','public_rounds_v1']});});
  const loop=setInterval(()=>{const now=performance.now(),wall=Date.now();for(const r of rooms.values()){
   for(const p of [...r.players.values()])if(!p.ws&&p.detachedUntil&&wall>=p.detachedUntil){counters.resumeExpired++;depart(p);}
   if(!rooms.has(r.code))continue;
@@ -136,8 +146,8 @@ function createService({factory=makeFactory(),origins=[],allowNoOrigin=false,res
   }catch(e){engineFail(r,e);}
  }if(wall-queueAt>=250){queueAt=wall;drainQueues();processStarts();}},12);loop.unref();
  const heartbeat=setInterval(()=>{for(const p of peers){if(Date.now()-p.ws.lastPong>60000)p.ws.socket.destroy();else p.ws.ping();}},20000);heartbeat.unref();
- const close=()=>{clearInterval(loop);clearInterval(heartbeat);clearInterval(healthTimer);for(const p of peers)p.ws.socket.destroy();return new Promise(resolve=>server.close(resolve));};
+ const close=()=>{if(closePromise)return closePromise;closing=true;clearInterval(loop);clearInterval(heartbeat);clearInterval(healthTimer);eventLoopDelay.disable();closePromise=new Promise(resolve=>{for(const p of [...peers]){const ws=p.ws;if(!ws)continue;try{ws.close(1012,'server restart');}catch{}ws.socket.destroy();}server.close(()=>resolve());server.closeAllConnections?.();});return closePromise;};
  return {server,close};
 }
-if(require.main===module){const port=Number(process.env.PORT||process.env.SERVER_PORT||10000);const origins=(process.env.TTR_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);if(process.env.RENDER_EXTERNAL_URL)origins.push(new URL(process.env.RENDER_EXTERNAL_URL).origin);if(process.env.ALTARE_URL){const u=new URL(process.env.ALTARE_URL);if(u.protocol!=='https:'||u.username||u.password)throw Error('Invalid ALTARE_URL');origins.push(u.origin);}if(process.env.NODE_ENV!=='production')origins.push(`http://localhost:${port}`,`http://127.0.0.1:${port}`);if(!Number.isInteger(port)||port<1||port>65535)throw Error('Invalid PORT');const s=createService({origins});s.server.listen(port,'0.0.0.0',()=>console.log(`${RELEASE} ${BUILD} listening on ${port}`));process.once('SIGTERM',()=>s.close().then(()=>process.exit(0)));}
+if(require.main===module){const port=Number(process.env.PORT||process.env.SERVER_PORT||10000);const origins=(process.env.TTR_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);if(process.env.RENDER_EXTERNAL_URL)origins.push(new URL(process.env.RENDER_EXTERNAL_URL).origin);if(process.env.ALTARE_URL){const u=new URL(process.env.ALTARE_URL);if(u.protocol!=='https:'||u.username||u.password)throw Error('Invalid ALTARE_URL');origins.push(u.origin);}if(process.env.NODE_ENV!=='production')origins.push(`http://localhost:${port}`,`http://127.0.0.1:${port}`);if(!Number.isInteger(port)||port<1||port>65535)throw Error('Invalid PORT');const s=createService({origins});let stopping=false,retryTimer=null,attempts=0;const start=()=>{if(!stopping)s.server.listen(port,'0.0.0.0');};const stop=(code=0)=>{if(stopping)return;stopping=true;clearTimeout(retryTimer);const hard=setTimeout(()=>process.exit(code||1),2500);hard.unref();s.close().then(()=>{clearTimeout(hard);process.exit(code);},()=>process.exit(1));};s.server.on('listening',()=>console.log(`${RELEASE} ${BUILD} listening on ${port}`));s.server.on('error',e=>{if(stopping)return;if(e.code==='EADDRINUSE'&&attempts<4){attempts++;console.warn(`Port ${port} occupied; retry ${attempts}/4 in 1000ms`);retryTimer=setTimeout(start,1000);return;}console.error('Startup failed:',e.code||e.message);stop(1);});process.once('SIGTERM',()=>stop());process.once('SIGINT',()=>stop());start();}
 module.exports={createService,RELEASE,PROTOCOL};

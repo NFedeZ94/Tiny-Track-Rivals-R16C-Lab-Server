@@ -54,8 +54,8 @@ window.TTRRaceCPU=Object.freeze({create(deps){
   if(time-s.since>6&&s.still>=threshold){recoverCar(c,'cpu-stuck');c.speed=48;c.aiArcadeRecovery=null;c.reverseRecovery=0;c.aiProgressWindow=null;c.breakfastCupRecovery=null;c.aiRecoveryUntil=0;c.stuckTime=0;}
  }
 function tacticalTurboSafe(c,race){
- const K=window.TTRCore,T=race.trackId==='giardino-mini-gp'?window.TTRGardenTrack:race.trackId==='garage-grid'?window.TTRGarageTrack:race.trackId==='desk-drift'?window.TTRDeskTrack:race.trackId==='bagno-sprint'?window.TTRBathTrack:race.trackId==='box-di-biliardo'?window.TTRBoxTrack:null;
- if(c.onBridge||c.jump>0||c.slip>.1||c.oilSpin>0||c.boost>0||c.respawnGrace>0||c.reverseRecovery>0||c.aiRecoveryUntil>race.time||c.aiOilSeen||c.deskTry||c.tryShortcut||c.boxTryPocket||c.boxTransit>0||c.bridgeExitVisual>0||c.deskExitRamp||c.jamTimer>0)return false;
+ const K=window.TTRCore,T=window.TTRSeason?.has(race.trackId)?window.TTRSeason.get(race.trackId).track:race.trackId==='sofa-loop'?window.TTRSofaTrack:race.trackId==='market-rush'?window.TTRMarketTrack:race.trackId==='giardino-mini-gp'?window.TTRGardenTrack:race.trackId==='garage-grid'?window.TTRGarageTrack:race.trackId==='desk-drift'?window.TTRDeskTrack:race.trackId==='bagno-sprint'?window.TTRBathTrack:race.trackId==='box-di-biliardo'?window.TTRBoxTrack:null;
+ if(c.seasonAim||c.seasonCandidate||c.onBridge||c.jump>0||c.slip>.1||c.oilSpin>0||c.boost>0||c.respawnGrace>0||c.reverseRecovery>0||c.aiRecoveryUntil>race.time||c.aiOilSeen||c.deskTry||c.tryShortcut||c.boxTryPocket||c.boxTransit>0||c.bridgeExitVisual>0||c.deskExitRamp||c.jamTimer>0)return false;
  const p=c.routeStableP??c.p,point=T?T.point:K.trackPoint,tangent=T?T.tangent:K.tangent,length=T?T.length:K.TRACK_LENGTH;
  if(T?.brush&&p>T.brush.start-.045&&p<T.brush.end+.007)return false;
  if(race.trackId==='giardino-mini-gp'&&(c.gardenAim||T.shortcuts.some(b=>Math.abs(window.GardenRules.diff(p,b.entry))<.025||Math.abs(window.GardenRules.diff(p,b.exit))<.012)))return false;
@@ -75,7 +75,7 @@ function useTacticalPowerup(c) {
  const race=getRace(),onlineSession=getOnlineSession();
  if(c===race.player||(race.mode==='online'&&onlineSession?.members[c.id])||!c.item)return;
  if(race.mode==='online'){const f=1;if(c.item==='turbo'&&c.speed>95&&Math.random()<.005*f)useItem(c);else if(c.item==='oil'&&Math.random()<.0008*f)useItem(c);else if(c.item==='claw'&&clawTarget(c,race.cars,props,162,.30)&&Math.random()<.09*f)useItem(c);return;}
- const level=race.aiFactor<.95?0:race.aiFactor<1.1?1:2;
+ const level=race.careerBoss===true&&race.trackId==='lab-finale'&&c.profile.id==='neon'?2:race.aiFactor<.95?0:race.aiFactor<1.1?1:2;
  if((c.aiItemCheckAt||0)>race.time)return;
  c.aiItemCheckAt=race.time+[.95,.48,.10][level]+Math.random()*.12;
  if(c.item==='turbo'){

@@ -34,9 +34,10 @@ const hoseInlet={...hoseCoil[0],a:Math.atan2(hoseCoil[1].y-hoseCoil[0].y,hoseCoi
 const hosePuddle={x:hoseOutlet.x+Math.cos(hoseOutlet.a)*30,y:hoseOutlet.y+Math.sin(hoseOutlet.a)*30,rx:27,ry:20};
 const ease=t=>{t=Math.max(0,Math.min(1,t));return t*t*(3-2*t);};
 // Actual deck and vehicle share the same eased 3D elevation profile.
-const bridgeRail=Object.freeze({start:.24,end:.76,offset:36,offsetAt:t=>shortcuts[0].halfAt(t)+3,thickness:9});
-const bridgeHeight=t=>52*ease((t-.15)/.21)*ease((.85-t)/.21),saucerHeight=t=>32*ease((t-.37)/.11)*ease((.67-t)/.11);
+const bridgeRail=Object.freeze({start:.30,end:.70,offset:36,offsetAt:t=>shortcuts[0].halfAt(t)+3,thickness:9});
+const bridgeRamp=Object.freeze({start:.21,end:.79,up:.09,down:.09});
+const bridgeHeight=t=>52*ease((t-bridgeRamp.start)/bridgeRamp.up)*ease((bridgeRamp.end-t)/bridgeRamp.down),saucerHeight=t=>32*ease((t-.37)/.11)*ease((.67-t)/.11);
 const pond=Object.freeze({...shortcuts[0].point(.53),rx:103,ry:198});
 const inPond=q=>Math.hypot((q.x-pond.x)/pond.rx,(q.y-pond.y)/pond.ry)<=1;
-root.Garden=Object.freeze({W,H,half,main,shortcuts,sectors,pickups,events,props,patio,dirt,damp,hose,pebbles,offset,tangent,dist,mod,hosePath,hoseFullPath,hoseCoil,hoseLead,hoseTail,hoseInlet,hoseOutlet,hosePuddle,hoseDistance,bridgeRail,bridgeHeight,saucerHeight,saucerCenter,saucerRadius,pond,inPond,ease});if(typeof module!=='undefined')module.exports=root.Garden;
+root.Garden=Object.freeze({W,H,half,main,shortcuts,sectors,pickups,events,props,patio,dirt,damp,hose,pebbles,offset,tangent,dist,mod,hosePath,hoseFullPath,hoseCoil,hoseLead,hoseTail,hoseInlet,hoseOutlet,hosePuddle,hoseDistance,bridgeRail,bridgeRamp,bridgeHeight,saucerHeight,saucerCenter,saucerRadius,pond,inPond,ease});if(typeof module!=='undefined')module.exports=root.Garden;
 })(typeof window==='undefined'?globalThis:window);

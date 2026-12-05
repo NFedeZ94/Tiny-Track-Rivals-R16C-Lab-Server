@@ -7,7 +7,7 @@ window.TTRRaceTiming=Object.freeze({create(deps){
 
  function advanceCountdown(dt){
    const race=getRace();
- const old=Math.ceil(race.countdown);race.countdown-=dt;if(Math.ceil(Math.max(0,race.countdown))!==old){SND.sfx(old>1?'count':'go');}if(race.countdown<=0){showHint(t('go'),.9);SND.music('race');}
+ const old=Math.ceil(race.countdown);race.countdown-=dt;if(Math.ceil(Math.max(0,race.countdown))!==old){SND.sfx(old>1?'count':'go');}if(race.countdown<=0){race.startGreenUntil=performance.now()+550;SND.music('race');}
  }
  function advanceLiveFrame(dt){
    const race=getRace();

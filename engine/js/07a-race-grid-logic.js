@@ -8,8 +8,13 @@ function offlineOpponents(count,player,slots,cursor=0){
  if(!pool.length)return Array(slots).fill(player);
  return Array.from({length:slots},(_,i)=>pool[i%pool.length]);
 }
+function offlineOpponentsForTrack(profiles,player,slots,cursor,mode,track,bossEvent){
+ const pool=offlineOpponents(profiles.length,player,slots,cursor);if(mode==='career'&&bossEvent===false){const all=offlineOpponents(profiles.length,player,profiles.length-1,cursor).filter(i=>profiles[i].id!=='neon');return all.slice(0,slots);}if(mode!=='career'||track!=='lab-finale'||!pool.length)return pool;
+ const boss=profiles.findIndex(p=>p.id==='neon');if(boss<0)return pool;
+ const at=pool.indexOf(boss);if(at>=0){[pool[0],pool[at]]=[pool[at],pool[0]];}else pool[0]=boss;return pool;
+}
 function startingSlots(num,random=Math.random){const slots=Array.from({length:num},(_,i)=>i);for(let i=num-1;i>0;i--){const j=Math.min(i,Math.floor(random()*(i+1)));[slots[i],slots[j]]=[slots[j],slots[i]];}return slots;}
-window.TTRRaceGrid=Object.freeze({offlineOpponents,startingSlots,create(deps){
+window.TTRRaceGrid=Object.freeze({offlineOpponents,offlineOpponentsForTrack,startingSlots,create(deps){
   const {profiles,ttrCalibratedProfile,trackPoint,tangent,mod,getRace}=deps;
 
 const duplicateColourSchemes={
@@ -28,8 +33,8 @@ const duplicateColourSchemes={
 
 const duplicateColourOffsets={scatto:0,tuono:1,polvere:1,lampo:2};
 
-function createCar(index,p,t=0,slot=index){const base=profiles[((p%profiles.length)+profiles.length)%profiles.length],pr=ttrCalibratedProfile(base),pos=trackPoint(t),a=tangent(t);const n={x:-Math.sin(a),y:Math.cos(a)};let lane=slot%2===0?-29:29;
- return {id:index,gridSlot:slot,profile:pr,color:index===0?pr.color:pr.color,x:pos.x+n.x*lane,y:pos.y+n.y*lane,a,speed:0,steer:0,...window.TTRCore.vehicleFootprint(pr,window.TTRCameraLab?.offline===true),boost:0,slip:0,jump:0,jumpTotal:.72,jumpCd:0,rampEntryVisual:false,claw:0,clawTarget:null,item:null,lapsCompleted:0,lastP:t,p:t,flags:[false,false,false],done:false,finishTime:null,lastCheckpoint:0,stuckTime:0,hitVX:0,hitVY:0,reverseRecovery:0,knifeCd:0,offtrack:false,offtrackSeconds:0,mode:'race',mugApexPassed:false,wheelPhase:0,hitYaw:0,impactGrace:0,variantAccent:null,variantLabel:'',variantSprite:null,auditP:mod(t,1),auditTravel:0,auditCleanTime:0,auditBridge:false,auditOutsideTime:0,oilSpin:0,oilSpinDir:1,routeStableP:mod(t,1),routePinch:null,routeResolvedNear:null};
+function createCar(index,p,t=0,slot=index){const base=profiles[((p%profiles.length)+profiles.length)%profiles.length],pr=ttrCalibratedProfile(base,true),pos=trackPoint(t),a=tangent(t);const n={x:-Math.sin(a),y:Math.cos(a)};let lane=slot%2===0?-29:29;
+ return {id:index,gridSlot:slot,profile:pr,color:index===0?pr.color:pr.color,x:pos.x+n.x*lane,y:pos.y+n.y*lane,a,speed:0,steer:0,physicsModern:true,...window.TTRCore.vehicleFootprint(pr,window.TTRCameraLab?.offline===true,true),boost:0,slip:0,jump:0,jumpTotal:.72,jumpCd:0,rampEntryVisual:false,claw:0,clawTarget:null,item:null,lapsCompleted:0,lastP:t,p:t,flags:[false,false,false],done:false,finishTime:null,lastCheckpoint:0,stuckTime:0,hitVX:0,hitVY:0,reverseRecovery:0,knifeCd:0,offtrack:false,offtrackSeconds:0,mode:'race',mugApexPassed:false,wheelPhase:0,hitYaw:0,impactGrace:0,variantAccent:null,variantLabel:'',variantSprite:null,auditP:mod(t,1),auditTravel:0,auditCleanTime:0,auditBridge:false,auditOutsideTime:0,oilSpin:0,oilSpinDir:1,routeStableP:mod(t,1),routePinch:null,routeResolvedNear:null};
 }
 
 function assignDuplicateAccents(){

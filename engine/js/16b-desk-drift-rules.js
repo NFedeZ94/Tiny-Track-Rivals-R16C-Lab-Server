@@ -2,13 +2,14 @@
 (()=>{'use strict';const K=window.TTRCore;function create(D){
  const signed=(a,b)=>K.mod(b-a+.5,1)-.5,exitAssistDuration=.75;
  const axis=D.shortcutTangent(),fx=Math.cos(axis),fy=Math.sin(axis),P=D.shortcutPoint(0);
+ const garage=D.id==='garage-grid';
  const gate=D.gate,merge=D.merge,gatePhase=K.nearestTrackWindow(D.shortcutPoint(gate),D.points,D.entry,.025).p;
  const along=c=>((c.x-P.x)*fx+(c.y-P.y)*fy)/D.shortcutLength;
  // Render-only pose: the nose reaches the slope before the centre crosses its gate.
  // An incorrect lateral approach stays on the lower layer. Never change speed/jump/collisions.
  function rampPose(c){
   const u=along(c),b=D.shortcutNearest(c),over=(c.length||65)*.5/D.shortcutLength;
-  const aligned=b.distance<D.bridgeHalf-12&&Math.cos(K.angleDiff(c.a,axis))>.80&&c.speed>=0;
+  const aligned=b.distance<D.bridgeHalf-(garage?2:12)&&Math.cos(K.angleDiff(c.a,axis))>(garage?.62:.80)&&c.speed>=0;
   const approach=!c.onBridge&&!(c.respawnGrace>0)&&u>=gate-over&&u<gate&&aligned&&Math.abs(signed(D.entry,c.routeStableP??c.p??D.entry))<.055;
   const leaving=!c.onBridge&&c.deskExitRamp===true&&u>=merge-over&&u<=1+over&&b.distance<D.bridgeHalf+35&&!(c.respawnGrace>0);
   const above=!!c.onBridge||approach||leaving;
@@ -20,12 +21,22 @@
  function renderRampPose(c){const base=rampPose(c);if(base.above)return base;const u=along(c),b=D.shortcutNearest(c),nose=Math.max(38,(c.length||65)*.62+12)/D.shortcutLength;const routeOk=Math.abs(signed(D.entry,c.routeStableP??c.p??D.entry))<.075;const approaching=u>=-nose&&u<gate&&b.distance<D.bridgeHalf+nose*D.shortcutLength*.25&&Math.cos(K.angleDiff(c.a,axis))>.55&&routeOk&&!(c.respawnGrace>0);return approaching?{above:true,hop:0,stage:'approach'}:base;}
  // Oil belongs to the surface where it was deposited, not merely to its XY.
  function rulerFootprint(q){const u=along(q);return u>=0&&u<=1&&Math.abs((q.x-P.x)*(-fy)+(q.y-P.y)*fx)<=D.bridgeHalf;}
+ // Claw is a lateral pull, not a physical driving input. Never apply it on
+ // the narrow ruler or in the swept gate/merge approach. Ground traffic under
+ // the ruler remains eligible unless either endpoint is on a different level.
+ function clawProtected(c){if(!c||D.id!=='desk-drift')return false;if(c.onBridge||c.deskExitRamp||c.bridgeFalling>0||c.jump>0)return true;
+   const p=c.routeStableP??c.p;if(!Number.isFinite(p))return false;
+   const u=along(c),side=Math.abs((c.x-P.x)*(-fy)+(c.y-P.y)*fx),margin=Math.max(150,Math.abs(c.speed||0)*.35)+(c.length||45)*.5;
+   if(side>D.bridgeHalf+45)return false;
+   return (Math.abs(signed(D.entry,p))<.055&&Math.abs(u-gate)*D.shortcutLength<=margin)||(Math.abs(signed(D.exit,p))<.055&&Math.abs(u-merge)*D.shortcutLength<=margin);
+ }
+ function clawCompatible(a,b){return !clawProtected(a)&&!clawProtected(b);}
  function oilOnDeck(c,o=c){return (c.onBridge||rampPose(c).above)&&rulerFootprint(o);}
  function markOil(c,o){o.deskDeck=!!oilOnDeck(c,o);return o;}
  function sameOilSurface(c,o){return !!o.deskDeck===!!(c.onBridge||oilOnDeck(c));}
  function drawDeckOil(g,o,clock,draw){g.save();g.translate(P.x,P.y);g.rotate(axis);g.beginPath();g.rect(0,-D.bridgeHalf,D.shortcutLength,D.bridgeHalf*2);g.clip();g.rotate(-axis);g.translate(-P.x,-P.y);draw(g,o,clock);g.restore();}
  function resetObjects(props){for(const o of props)if(o.movable){Object.assign(o,{x:o.homeX,y:o.homeY,a:o.homeA,vx:0,vy:0,spin:0});}}
- function hitObject(c,o,resolve){if(D.id==='garage-grid'&&(o.type==='garage-hardware'||o.type==='garage-cone'))return D.hitHardware(c,o);const before=c.speed,dx=o.x-c.x,dy=o.y-c.y;if(!resolve(c,o))return false;const d=Math.hypot(dx,dy)||1,force=Math.min(125,Math.abs(before)*.44);o.vx=(o.vx||0)+dx/d*force;o.vy=(o.vy||0)+dy/d*force;o.spin=K.clamp((o.spin||0)+((dx*Math.sin(c.a)-dy*Math.cos(c.a))/d)*2.1,-3,3);return true;}
+ function hitObject(c,o,resolve){if(D.id==='garage-grid'&&(o.type==='garage-hardware'||o.type==='garage-cone'))return D.hitHardware(c,o);if(c.physicsModern===true)return K.resolvePropContact(c,o,{maxObjectSpeed:125});const before=c.speed,dx=o.x-c.x,dy=o.y-c.y;if(!resolve(c,o))return false;const d=Math.hypot(dx,dy)||1,force=Math.min(125,Math.abs(before)*.44);o.vx=(o.vx||0)+dx/d*force;o.vy=(o.vy||0)+dy/d*force;o.spin=K.clamp((o.spin||0)+((dx*Math.sin(c.a)-dy*Math.cos(c.a))/d)*2.1,-3,3);return true;}
  function stepObjects(props,dt){const mobiles=props.filter(o=>o.movable);for(const o of mobiles){const old={x:o.x,y:o.y};o.x+=o.vx*dt;o.y+=o.vy*dt;o.a+=o.spin*dt;const drag=Math.exp(-dt*(o.type==='garage-hardware'?2.7:3.8));o.vx*=drag;o.vy*=drag;o.spin*=drag;
   // Keep objects within the tabletop, away from the bridge and out of other props.
   if(Math.hypot(o.x-o.homeX,o.y-o.homeY)>(o.type==='garage-hardware'?92:100)||D.shortcutNearest(o).distance<D.bridgeHalf+o.r+35||props.some(v=>v!==o&&v.solid&&K.distance(o,v)<o.r+v.r-2)){o.x=old.x;o.y=old.y;o.vx*=-.25;o.vy*=-.25;}
@@ -39,14 +50,16 @@
   const b=D.shortcutNearest(c),u=along(c),prevU=along(old),n=K.nearestTrackWindow(c,D.points,p,.032),advance=signed(p,n.p)*D.length;
   if(c.deskExitRamp&&(u>1+(c.length||65)/D.shortcutLength||u<merge-.06||b.distance>D.bridgeHalf+40||c.respawnGrace>0))c.deskExitRamp=false;
   // Enter via the actual ramp gate, not by proximity to the deck.
-  if(!c.onBridge&&!(c.respawnGrace>0)&&physical>.02&&prevU<gate&&u>=gate&&b.distance<D.bridgeHalf-12&&Math.abs(signed(D.entry,p))<.055&&Math.cos(K.angleDiff(c.a,axis))>.80&&c.speed>0){c.onBridge=true;c.deskExitRamp=false;c.bridgeOffSeconds=0;c.routePinch=null;c.deskTry=false;c.shortcutEntered=(c.shortcutEntered||0)+1;logBridge(race,c,'entry');if(c===race.player)SND?.sfx('ramp');}
+  const gateCross=garage?prevU>=-.055&&u>=gate&&u<=.14&&u>prevU&&b.distance<=D.bridgeHalf-2&&Math.cos(K.angleDiff(c.a,axis))>.62&&K.nearestTrackWindow(old,D.points,D.entry,.035).distance<=D.laneHalf+18:prevU<gate&&u>=gate&&b.distance<D.bridgeHalf-12&&Math.cos(K.angleDiff(c.a,axis))>.80;
+  if(!c.onBridge&&!(c.respawnGrace>0)&&physical>.02&&gateCross&&Math.abs(signed(D.entry,p))<.055&&c.speed>0){if(garage){const safe=c.lastValidPosition;const back=Math.max(.001,Math.min(safe?.p??p,D.entry-340/D.length));c.garageBridgeEntry=safe&&safe.laps===c.lapsCompleted?{...safe,...D.point(back),p:back,a:D.tangent(back),flags:safe.flags.map((v,i)=>v&&back>=[.25,.50,.75][i]),elimDistance:Number.isFinite(safe.elimDistance)?Math.max(0,safe.elimDistance-Math.max(0,safe.p-back)*D.length):safe.elimDistance}:null;c.garageBridgeGate=false;c.garageBridgeTravel=0;c.garageBridgePrevU=prevU;}c.onBridge=true;c.deskExitRamp=false;c.bridgeOffSeconds=0;c.routePinch=null;c.deskTry=false;c.shortcutEntered=(c.shortcutEntered||0)+1;logBridge(race,c,'entry');if(c===race.player)SND?.sfx('ramp');}
   if(c.onBridge){
+   if(garage){const continuous=physical>.02&&Math.abs(u-(c.garageBridgePrevU??prevU))*D.shortcutLength<=physical+2&&u>=prevU-.006;c.garageBridgePrevU=u;if(continuous&&b.distance<=D.bridgeHalf+5){c.garageBridgeTravel=(c.garageBridgeTravel||0)+physical;if(prevU<.5&&u>=.5)c.garageBridgeGate=true;}const out=K.nearestTrackWindow(c,D.points,D.exit,.025);if(c.garageBridgeGate&&c.garageBridgeTravel>D.shortcutLength*.70&&u>=.88&&u<=1.13&&continuous&&out.distance<=D.laneHalf-10&&Math.abs(signed(D.exit,out.p))<.025&&c.speed>0&&Math.cos(K.angleDiff(c.a,D.tangent(out.p)))>.20){c.onBridge=false;c.deskExitRamp=true;c.bridgeOffSeconds=0;c.offtrack=false;c.offtrackSeconds=0;c.routePinch=null;c.routeStableP=out.p;c.routeResolvedNear={...out,shortcut:false};c.lastValidPosition={...D.point(out.p),p:out.p,a:D.tangent(out.p),laps:c.lapsCompleted,flags:c.flags.slice(),elimDistance:c.elimDistance};c.lastCheckpoint=out.p;c.deskTry=false;c.garageBridgeEntry=null;c.shortcutCompleted=(c.shortcutCompleted||0)+1;logBridge(race,c,'exit');if(c===race.player)SND?.sfx('landing');return true;}}
    if(c===race.player&&prevU<.83&&u>=.83)SND?.sfx('rampDown');
    if(race.time-(c.routeTraceAt??-Infinity)>=.099){const log=c.routeTrace??=[];log.push({t:+race.time.toFixed(3),x:+c.x.toFixed(2),y:+c.y.toFixed(2),p:c.p,stable:p,near:b.p,d:+b.distance.toFixed(1),branchT:b.t,decision:'desk-bridge'});if(log.length>40)log.shift();c.routeTraceAt=race.time;}
-   if(u<gate-.03||b.distance>D.bridgeHalf+5||u>1.04){c.bridgeOffSeconds=(c.bridgeOffSeconds||0)+dt;c.offtrack=true;c.routePinch={phase:p};if(c.bridgeOffSeconds>.18){c.shortcutFailed=(c.shortcutFailed||0)+1;logBridge(race,c,'fall');recover(c,D.id==='garage-grid'?'garage-bridge-fall':'desk-bridge-fall');return false;}return true;}
+   if(u<gate-.03||b.distance>D.bridgeHalf+(garage&&u>.87?22:5)||u>(garage?1.13:1.04)){c.bridgeOffSeconds=(c.bridgeOffSeconds||0)+dt;c.offtrack=true;c.routePinch={phase:p};if(c.bridgeOffSeconds>.18){c.shortcutFailed=(c.shortcutFailed||0)+1;logBridge(race,c,'fall');if(garage&&c.garageBridgeEntry){c.routePinch={phase:c.garageBridgeEntry.p,safe:c.garageBridgeEntry};c.offtrackEntry=null;c.garageBridgeEntry=null;}recover(c,D.id==='garage-grid'?'garage-bridge-fall':'desk-bridge-fall');return false;}return true;}
    c.bridgeOffSeconds=0;c.offtrack=false;c.offtrackSeconds=0;c.routePinch=null;
    const phase=gatePhase+(D.exit-gatePhase)*K.clamp((b.t-gate)/(merge-gate),0,1);c.routeStableP=phase;c.routeResolvedNear={...b,p:phase};c.routeDecision='desk-manual-bridge';
-   if(prevU<merge&&u>=merge&&b.distance<D.bridgeHalf-8&&c.speed>0&&Math.cos(K.angleDiff(c.a,axis))>.35){c.onBridge=false;c.deskExitRamp=true;c.routeStableP=D.exit;c.routeResolvedNear={...D.point(D.exit),distance:K.distance(c,D.point(D.exit)),p:D.exit,shortcut:false};c.deskTry=false;c.shortcutCompleted=(c.shortcutCompleted||0)+1;logBridge(race,c,'exit');if(c===race.player)SND?.sfx('landing');}
+   if(!garage&&prevU<merge&&u>=merge&&b.distance<D.bridgeHalf-8&&c.speed>0&&Math.cos(K.angleDiff(c.a,axis))>.35){c.onBridge=false;c.deskExitRamp=true;c.routeStableP=D.exit;c.routeResolvedNear={...D.point(D.exit),distance:K.distance(c,D.point(D.exit)),p:D.exit,shortcut:false};c.deskTry=false;c.shortcutCompleted=(c.shortcutCompleted||0)+1;logBridge(race,c,'exit');if(c===race.player)SND?.sfx('landing');}
    return true;
   }
   if(D.id==='desk-drift'){
@@ -62,7 +75,7 @@
   // bounded opportunity to rejoin; do not snap progress to a distant arm.
   const priorLocal=K.nearestTrackWindow(old,D.points,p,.032),returning=physical>.02&&n.distance+0.08<priorLocal.distance&&n.distance<=D.laneHalf+82&&Math.abs(signed(p,n.p))<=.022;
   const returnGrace=returning&&c.offtrackSeconds<1.40;
-  if(c.offtrackSeconds>.8&&near.distance>D.laneHalf+38&&!returnGrace&&!(c.respawnGrace>0)){recover(c,D.id==='garage-grid'?'garage-route-cut':'desk-route-cut');return false;}
+  if(c.offtrackSeconds>.8&&near.distance>D.laneHalf+38&&!returnGrace&&!(c.respawnGrace>0)){if(garage&&Math.abs(signed(D.entry,p))<.055&&c.lastValidPosition?.laps===c.lapsCompleted){const safe=c.lastValidPosition,back=Math.max(.001,Math.min(safe.p,D.entry-340/D.length));c.routePinch={phase:back,safe:{...safe,...D.point(back),p:back,a:D.tangent(back),flags:safe.flags.map((v,i)=>v&&back>=[.25,.50,.75][i]),elimDistance:Number.isFinite(safe.elimDistance)?Math.max(0,safe.elimDistance-Math.max(0,safe.p-back)*D.length):safe.elimDistance}};c.offtrackEntry=null;}recover(c,D.id==='garage-grid'?'garage-route-cut':'desk-route-cut');return false;}
   if(!c.offtrack&&near.distance<80&&!(c.respawnGrace>0)&&c.speed>=0&&Math.cos(K.angleDiff(c.a,D.tangent(stable)))>.2){c.lastCheckpoint=stable;c.lastValidPosition={...D.point(stable),p:stable,a:D.tangent(stable),laps:c.lapsCompleted,flags:c.flags.slice(),elimDistance:c.elimDistance};}
   if(D.id==='garage-grid'&&D.applySurface)D.applySurface(c,dt,race,SND);
   return true;
@@ -111,4 +124,4 @@
  function softenContact(c,old){if(!old)return;const nx=-fy,ny=fx,v=((c.hitVX||0)-old.vx)*nx+((c.hitVY||0)-old.vy)*ny,side=(c.x-old.x)*nx+(c.y-old.y)*ny;if(Math.abs(v)<1e-6&&Math.abs(side)<1e-6)return;
   c.hitVX=(c.hitVX||0)-nx*v*.72;c.hitVY=(c.hitVY||0)-ny*v*.72;c.hitYaw=old.yaw+((c.hitYaw||0)-old.yaw)*.4;
   const u=along(c),z=(c.x-P.x)*nx+(c.y-P.y)*ny,excess=Math.max(0,Math.abs(z)-D.bridgeHalf);if(u>=gate&&u<=merge&&excess>0){c.x-=nx*Math.sign(z)*excess;c.y-=ny*Math.sign(z)*excess;}}
- return Object.freeze({renderRampPose,contactSnapshot,softenContact,environment,drive,enter,transit,exitAssistDuration,rampPose,markOil,sameOilSurface,drawDeckOil,resetObjects,hitObject,stepObjects});}window.TTRDeskRules=create(window.TTRDeskTrack);if(window.TTRGarageTrack)window.TTRGarageRules=create(window.TTRGarageTrack);})();
+ return Object.freeze({renderRampPose,clawProtected,clawCompatible,contactSnapshot,softenContact,environment,drive,enter,transit,exitAssistDuration,rampPose,markOil,sameOilSurface,drawDeckOil,resetObjects,hitObject,stepObjects});}window.TTRDeskRules=create(window.TTRDeskTrack);if(window.TTRGarageTrack)window.TTRGarageRules=create(window.TTRGarageTrack);})();

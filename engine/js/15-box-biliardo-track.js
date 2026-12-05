@@ -44,7 +44,7 @@
   for(const o of chalks){const b=local(o,c),hx=o.w/2,hy=o.h/2;let x=clamp(b.x,-hx,hx),y=clamp(b.y,-hy,hy);if(Math.abs(b.x)<hx&&Math.abs(b.y)<hy){if(hx-Math.abs(b.x)<hy-Math.abs(b.y))x=Math.sign(b.x||1)*hx;else y=Math.sign(b.y||1)*hy;const dx=x-b.x,dy=y-b.y,d=Math.hypot(dx,dy)||1;const q=world(o,x+dx/d*19.2,y+dy/d*19.2);c.x=q.x;c.y=q.y;c.speed*=.55;hit='chalk';}else if(push(c,world(o,x,y),19,old))hit='chalk';}
   return hit;
  }
- function pocketEntry(c,pocket,old){const dx=pocket.x-old.x,dy=pocket.y-old.y;return pocket.role==='entry'&&c.p>=entry-.045&&c.p<=entry+.018&&c.speed>50&&Math.cos(c.a)*dx+Math.sin(c.a)*dy>0;}
+ function pocketEntry(c,pocket,old){const dx=pocket.x-old.x,dy=pocket.y-old.y;return pocket.role==='entry'&&c.p>=entry-.045&&c.p<=entry+.018&&c.speed>50&&(Math.cos(c.a)*dx+Math.sin(c.a)*dy>0||((c.x-old.x)*dx+(c.y-old.y)*dy>0&&Math.hypot(c.x-old.x,c.y-old.y)<45));}
  function canFinish(c,prev,next){return prev>.95&&next<.05&&c.flags.every(Boolean)&&c.speed>12;}
  for(const [p,side,n,color] of [[.185,-1,9,'#e3be40'],[.355,1,10,'#247bc8'],[.82,-1,11,'#c82d3c']]){const q=point(p),a=tangent(p);balls.push({x:q.x-Math.sin(a)*side*112+(n===11?-35:0),y:q.y+Math.cos(a)*side*112+(n===11?45:0),r:BALL_RADIUS,n,color});}
  const api={id:'box-di-biliardo',name:'Box di Biliardo',index:2,world:{w:W,h:H},laneHalf:half,anchors,points,length,point,tangent,nearest,gap,mod,clamp,pockets,entry,exit,outlet,transit,checkpoints,pickupPhases,balls,entryPocket,exitPocket,cues,rack,chalks,propWorld:world,propContact,pocketEntry,canFinish};

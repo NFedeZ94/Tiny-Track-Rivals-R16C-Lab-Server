@@ -2,10 +2,10 @@
  * Script classico: dipendenze iniettate dalla closure del legacy, nessuno stato globale di gara duplicato. */
 (()=>{'use strict';
 window.TTRRaceSafety=Object.freeze({create(deps){
-  const {getRace,setLastHint,trackPoint,tangent,mod,ELIM_RULES_TEST,SND,$,junctionPhaseHop,nearestTrackWindow,phaseGap,points}=deps;
+  const {getRace,onRecovery,setLastHint,trackPoint,tangent,mod,ELIM_RULES_TEST,SND,$,junctionPhaseHop,nearestTrackWindow,phaseGap,points}=deps;
 
 function recoverCar(c,reason='edge'){
- const race=getRace();
+ const race=getRace();onRecovery?.(c,reason);
  if(race){const log=race.recoveryHistory??=[];if(log.length<512)log.push({car:c.id,reason,time:+race.time.toFixed(3),lap:c.lapsCompleted+1,round:race.mode==='elimination'?race.elim?.round??null:null,x:+c.x.toFixed(2),y:+c.y.toFixed(2),phase:c.p,stablePhase:c.routeStableP,pendingPhase:c.routePinch?.phase??null,orangeState:c.orangeLine?{active:c.orangeLine.active,entryPhase:c.orangeLine.entryPhase,travel:c.orangeLine.travel,u:c.orangeLine.u}:null,trajectory:(c.routeTrace||[]).slice(),decision:c.routeDecision??null});else race.recoveryHistoryDropped=(race.recoveryHistoryDropped||0)+1;}
 
  const anchor=c.routePinch?.phase??c.lastCheckpoint??c.lastP??0;
@@ -15,7 +15,7 @@ function recoverCar(c,reason='edge'){
  c.lapsCompleted=safe.laps??c.lapsCompleted;c.flags=(safe.flags||c.flags).slice();
  c.lastValidPosition={x:c.x,y:c.y,p,a:c.a,laps:c.lapsCompleted,flags:c.flags.slice(),mugApexPassed:!!safe.mugApexPassed,elimDistance:safe.elimDistance};c.lastCheckpoint=p;c.previousValidPosition=null;
  c.speed=46;c.jump=0;c.jumpCd=.45;c.boost=0;c.claw=0;c.clawTarget=null;
- c.hitVX=0;c.hitVY=0;c.hitYaw=0;c.impactGrace=0;c.slip=0;c.skidVX=0;c.skidVY=0;c.oilCooldown=0;c.oilSpin=0;
+ c.hitVX=0;c.hitVY=0;c.hitYaw=0;c.impactGrace=0;c.slip=0;c.skidVX=0;c.skidVY=0;c.oilCooldown=0;c.oilSpin=0;c.dynamicSlowTime=0;c.dynamicSlowFactor=1;c.greaseGripTime=0;c.greaseGripFactor=1;c.greaseAppliedAt=undefined;c.greaseAppliedLevel=0;c.garageSurface=null;c.garageBridgeEntry=null;c.garageBridgeGate=false;c.garageBridgeTravel=0;c.seasonRenderLift=undefined;
  c.offtrack=false;c.offtrackSeconds=0;c.offtrackEntry=null;c.maxInteriorCut=0;c.offtrackReturnGrace=0;c.offtrackLastDistance=0;c.onBridge=false;c.rampEntryVisual=false;c.bridgeOffSeconds=0;c.bridgeExitVisual=0;c.bridgeContactGrace=0;
  c.bridgeFallAudit=null;c.bridgeEntrySafe=null;c.bridgeMissActive=false;c.bridgeMissPenalty=0;c.bridgeMissGrace=0;c.bridgeTakeoff=false;c.bridgeFalling=0;c.lapGateBlocked=true;c.respawnGrace=1.1;c.stuckAnchor=null;c.obstacleStuckSeconds=0;
  c.stuckTime=0;c.reverseRecovery=0;c.lastObstacleContact=-100;c.elimDistance=safe.elimDistance??c.elimDistance;c.tryShortcut=false;c.elimBranchStart=null;
@@ -123,15 +123,21 @@ function junctionContinuity(c,near,oldX,oldY,dt){
     const inside=orangeContinuity(c,near,c.routeStableP??c.lastP??near.p,step,dt);if(inside)return inside;
   }
   if(c.onBridge||c.bridgeLandingActive||c.bridgeMissActive||c.tableFalling>0||c.respawnGrace>0||c.impactGrace>0){
-    c.routePinch=null;
-    if((c.respawnGrace>0||(c.impactGrace>0&&(c.orangeLine||(c.routeStableP>.435&&c.routeStableP<.665))))&&!c.onBridge&&!c.bridgeLandingActive&&!c.bridgeMissActive&&!(c.tableFalling>0)){
-      const anchor=c.routeStableP??c.lastP??near.p;
+    const graceAnchor=c.routeStableP??c.lastP??near.p;
+    // FIX75: in the adjacent cup/orange arms, collision immunity protects the car,
+    // not the unrelated phase. Keep the previously accepted branch until revalidated.
+    const graceJunction=!!c.routePinch||(!near.shortcut&&junctionPhaseHop(graceAnchor,near.p,step));
+    if(!graceJunction)c.routePinch=null;
+    if((c.respawnGrace>0||(c.impactGrace>0&&(graceJunction||c.orangeLine||(graceAnchor>.435&&graceAnchor<.665))))&&!c.onBridge&&!c.bridgeLandingActive&&!c.bridgeMissActive&&!(c.tableFalling>0)){
+      const anchor=graceAnchor;
+      if(graceJunction&&c.impactGrace>0&&!c.routePinch){c.routePinch={phase:anchor,elapsed:0,travel:0,safe:c.lastValidPosition?{...c.lastValidPosition,flags:c.lastValidPosition.flags.slice()}:null};}
+      if(graceJunction)c.routeDecision='junction-impact-hold';
       const legal=nearestTrackWindow(c,points,c.routeStableP??anchor,.018);
       // Advance the recovery anchor along the real road, never across another arm.
       if(legal.distance<=158)c.routeStableP=legal.p;
       return {near:{...legal,shortcut:false},penalty:false};
     }
-    c.orangeLine=null;c.routeStableP=near.p;return {near,penalty:false};
+    c.routePinch=null;c.orangeLine=null;c.routeStableP=near.p;return {near,penalty:false};
   }
   let anchor=c.routeStableP??c.lastP??near.p;
   anchor=c.routeStableP??anchor;

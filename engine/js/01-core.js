@@ -6,7 +6,9 @@
   const TAU=Math.PI*2;
   // R15G offline candidate: calibrated ground-plane bounding rectangles, same world scale as R15F art.
   const R15G_FOOTPRINTS=Object.freeze(Object.fromEntries(Object.entries({"scatto":{"width":27.235,"length":40.874},"tuono":{"width":27.81,"length":49.315},"polvere":{"width":33.757,"length":45.316},"lampo":{"width":25.877,"length":46.30983},"aero":{"width":27.55381,"length":47.20905},"enduro":{"width":28.675,"length":42.917},"brezza":{"width":24.209,"length":44.21},"volt":{"width":27.753,"length":48.871},"roccia":{"width":32.02734,"length":53.3403},"martello":{"width":33.993,"length":53.313},"turbovan":{"width":32.174,"length":51.092},"titan":{"width":28.762,"length":48.911},"hotflash":{"width":25.154,"length":40.874},"metrocab":{"width":25.579,"length":48.426},"interceptor":{"width":24.659,"length":48.871},"retrosprint":{"width":23.755,"length":44.21},"apex":{"width":29.79258,"length":48.62208},"tempesta":{"width":25.743,"length":45.45},"neon":{"width":26.112,"length":48.871},"behemoth":{"width":43.5793,"length":58.91112}}).map(([id,shape])=>[id,Object.freeze(shape)])));
-  function vehicleFootprint(profile,enabled=false){const d=enabled?R15G_FOOTPRINTS[profile.id]:null;return d||{width:profile.shape==='muscle'?39:profile.shape==='buggy'?41:profile.shape==='sport'?37:36,length:profile.shape==='muscle'?69:profile.shape==='buggy'?63:profile.shape==='sport'?67:61};}
+  // FIS02: Polvere retains a wide buggy stance but has a shorter body.
+  const FIS05_FOOTPRINTS=Object.freeze({...R15G_FOOTPRINTS,polvere:Object.freeze({width:33.757*.96,length:45.316*.90})});
+  function vehicleFootprint(profile,enabled=false,modern=true){const d=enabled?(modern?FIS05_FOOTPRINTS:R15G_FOOTPRINTS)[profile.id]:null;return d||{width:profile.shape==='muscle'?39:profile.shape==='buggy'?41:profile.shape==='sport'?37:36,length:profile.shape==='muscle'?69:profile.shape==='buggy'?63:profile.shape==='sport'?67:61};}
 
   // The brake always has priority over auto-acceleration. Hold at zero to reverse;
   // keep full reverse authority when escaping a prop or track edge.
@@ -37,6 +39,7 @@
   // Do not multiply speed each frame simply because a collider remains nearby.
   function resolveCarObstacle(car,obstacle){
     if(!obstacle.solid||car.jump>0)return false;
+    if(car.physicsModern===true)return resolvePropContact(car,obstacle,{fixed:true});
     const fx=Math.cos(car.a),fy=Math.sin(car.a),sx=-fy,sy=fx;
     const ox=obstacle.x-car.x,oy=obstacle.y-car.y;
     const localF=ox*fx+oy*fy,localS=ox*sx+oy*sy;
@@ -208,7 +211,13 @@
    // v0.13.6.50: shared design-to-physics calibration for all 30 vehicle IDs.
    // Expansion content remains hidden. Existing models plus Enduro SP V3 are playable.
    const TTR_DESIGN_STATS=Object.freeze({"scatto":[6,7,7,7,5,7],"tuono":[7,8,5,6,8,6],"polvere":[6,7,8,8,6,7],"lampo":[8,7,8,7,4,5],"aero":[9,8,7,8,4,5],"enduro":[8,7,9,9,3,6],"brezza":[7,8,10,8,2,5],"volt":[9,10,6,7,4,5],"roccia":[6,6,5,7,9,9],"martello":[6,7,5,6,10,7],"turbovan":[6,7,6,7,8,7],"titan":[5,6,6,9,9,8],"hotflash":[8,10,5,5,7,5],"metrocab":[6,7,7,7,6,7],"interceptor":[7,8,7,7,8,6],"retrosprint":[7,6,8,8,5,6],"apex":[10,9,10,9,2,3],"tempesta":[8,9,9,7,5,5],"neon":[10,10,4,5,3,3],"behemoth":[5,6,3,5,10,10],"integrale":[7,8,8,9,6,8],"minis":[6,8,10,9,3,7],"maggiolino":[6,6,6,7,7,8],"carrera":[8,7,8,9,5,6],"cinquino":[5,7,9,7,2,5],"rallyzero":[8,8,10,8,3,5],"chrono":[7,8,7,7,5,7],"trike":[6,8,10,5,1,3],"lemans":[9,8,7,9,5,7],"furia":[9,9,7,7,4,4]});
-   const ttrCalibratedProfile=(original)=>{
+   // FIS01: explicit relative masses, independent of the six design stats.
+   // Scatto GT = 1.0; initial arcade calibration, not measured real-world kg.
+   const VEHICLE_MASS=Object.freeze({"scatto":1,"tuono":1.25,"polvere":0.88,"lampo":0.94,"aero":1.05,"enduro":0.84,"brezza":0.8,"volt":1.18,"neon":1.12,"roccia":1.45,"martello":1.5,"turbovan":1.32,"titan":1.35,"hotflash":1.13,"metrocab":1.15,"interceptor":1.24,"retrosprint":0.91,"apex":0.72,"tempesta":1.02,"behemoth":1.65});
+   const PHYSICS_REVISION='FIS05';
+   function bodyMass(c){const m=c.profile?.mass;return Number.isFinite(m)&&m>0?m:1;}
+   function bodyInertia(c){return bodyMass(c)*(c.length*c.length+c.width*c.width)/12;}
+   const ttrCalibratedProfile=(original,modernMass=true)=>{
      const s=TTR_DESIGN_STATS[original.id];
      if(!s)return original;
      const [speed,acceleration,steering,grip,impact,stability]=s;
@@ -218,7 +227,7 @@
        acc:Math.round(bound(195+(acceleration-7)*8,175,219)),
        turn:Math.round(bound(2.65+(steering-7)*.105,2.28,2.97)*1000)/1000,
        // Arcade physics: mass handles impulse transfer; impact handles momentum retention.
-       mass:Math.round(bound(1+(impact-5)*.065,.78,1.35)*1000)/1000,
+       mass:modernMass&&VEHICLE_MASS[original.id]!==undefined?VEHICLE_MASS[original.id]:Math.round(bound(1+(impact-5)*.065,.78,1.35)*1000)/1000,
        gripFactor:bound(1+(grip-7)*.035,.82,1.12),
        stabilityFactor:bound(1+(stability-7)*.065,.74,1.20),
        impactFactor:bound(1+(impact-5)*.055,.82,1.28),
@@ -226,13 +235,13 @@
      };
    };
    // Public audit for test automation, not a playable vehicle registry.
-   window.TTRBalanceProfiles=Object.freeze(Object.fromEntries(
+   (typeof window!=='undefined'?window:globalThis).TTRBalanceProfiles=Object.freeze(Object.fromEntries(
      Object.entries(TTR_DESIGN_STATS).map(([id,stats])=>
        [id,Object.freeze(ttrCalibratedProfile({id,max:257,acc:195,turn:2.65,mass:1}))])));
-   window.TTRBalanceAudit=Object.freeze({
-     version:'0.13.6.84',scope:'all_modes_on_matching_builds',profileCount:30,
+   (typeof window!=='undefined'?window:globalThis).TTRBalanceAudit=Object.freeze({
+     version:'FIS05',scope:'offline_only_until_server_migration',profileCount:30,
      playableCount:20,hiddenExpansionCount:10,
-     status:'preliminary_tuning_requires_playtesting',onlinePhysics:'host_uses_six_stats_on_updated_builds',
+     status:'preliminary_tuning_requires_playtesting',onlinePhysics:'legacy_server_mass_until_matching_server_build',
      notes:'Six design stats mapped to all race modes; 20 playable cars, expansion remains data only. Mixed client versions are not validated.'
    });
   // v0.13: original, arc-length-sampled tabletop course (not an oval).
@@ -275,17 +284,49 @@
   // Planned scenery zones, not equal-time lap subdivisions.
   const sectionRanges=[0,.177,.313,.412,.535,.695,.797,.903,1];
   const shortcutFrom=.605,shortcutTo=.800;
-  // v77: optional high-side toast shortcut. Both ends retreat ~60 units from the
-  // main racing line; the ramp must be sought deliberately, not driven over by default.
+  // FIX65: independent toast ascent, real air gap, straight carton and toast descent.
   const shortcutEntry=trackPoint(shortcutFrom),shortcutExit=trackPoint(shortcutTo);
-  const shortcutCurve=[{x:shortcutEntry.x,y:shortcutEntry.y-62},
-    {x:1180,y:126+COURSE_Y_SHIFT-78},{x:810,y:150+COURSE_Y_SHIFT-78},
-    {x:shortcutExit.x,y:shortcutExit.y-66}];
-  const shortcutPoint=t=>{
-    const u=clamp(t,0,1),v=1-u;
-    return {x:v*v*v*shortcutCurve[0].x+3*v*v*u*shortcutCurve[1].x+3*v*u*u*shortcutCurve[2].x+u*u*u*shortcutCurve[3].x,
-            y:v*v*v*shortcutCurve[0].y+3*v*v*u*shortcutCurve[1].y+3*v*u*u*shortcutCurve[2].y+u*u*u*shortcutCurve[3].y};
-  };
+  const branchA={x:shortcutEntry.x,y:shortcutEntry.y-100},branchB={x:shortcutExit.x,y:shortcutExit.y-112};
+  const branchLength=Math.hypot(branchB.x-branchA.x,branchB.y-branchA.y),branchAngle=Math.atan2(branchB.y-branchA.y,branchB.x-branchA.x);
+  const breakfastBridge=Object.freeze({lip:.15,deckStart:.345,deckEnd:.85,half:46,rampHalf:37,toeHalf:35,height:60,length:branchLength,angle:branchAngle,flight:.69});
+  const shortcutPoint=t=>{const u=clamp(t,0,1);return {x:branchA.x+(branchB.x-branchA.x)*u,y:branchA.y+(branchB.y-branchA.y)*u};};
+  function breakfastProjection(q){const dx=q.x-branchA.x,dy=q.y-branchA.y,ca=Math.cos(branchAngle),sa=Math.sin(branchAngle);return {t:(dx*ca+dy*sa)/branchLength,lateral:-dx*sa+dy*ca};}
+  function breakfastHalf(t){const B=breakfastBridge,toast=u=>B.toeHalf+(B.rampHalf-B.toeHalf)*Math.sin(Math.PI*clamp(u,0,1)/2);if(t<=B.lip)return toast(clamp(t/B.lip,0,1));if(t>=B.deckEnd)return toast(clamp((1-t)/(1-B.deckEnd),0,1));return B.half;}
+  function breakfastFits(c,t=breakfastProjection(c).t){const B=breakfastBridge,q=breakfastProjection(c),a=angleDiff(c.a??B.angle,B.angle),half=(Math.abs(Math.cos(a))*(c.width||32)+Math.abs(Math.sin(a))*(c.length||45))*.42;return Math.abs(q.lateral)+half<=breakfastHalf(t)+3;}
+  // FIX74: entry/launch use full footprint; after landing use the centre of support.
+  // Body overhang alone is not a fall. The deck edge and actual gap still reject unsupported cars.
+  function breakfastSupported(c,t=breakfastProjection(c).t){const q=breakfastProjection(c),B=breakfastBridge;return t>=B.deckStart&&t<=1.035&&Math.abs(q.lateral)<=breakfastHalf(t)-2;}
+  function breakfastEntry(c,previous){if(!previous||c.onBridge||c.jump>0||c.jumpCd>0||c.speed<45||Math.abs(angleDiff(c.a,branchAngle))>.95)return false;const a=breakfastProjection(previous),b=breakfastProjection(c);return a.t<=.025&&b.t>=0&&b.t<=.045&&b.t>a.t&&breakfastFits(c,b.t);}
+  function breakfastBridgeEvent(c,previous){const B=breakfastBridge,q=breakfastProjection(c),old=breakfastProjection(previous||c),t=q.t;
+    if(c.bridgeTakeoff){if(c.jump>0)return 'air';return t>=B.deckStart&&t<=B.deckEnd&&breakfastFits(c,t)?'land':'miss';}
+    if(c.breakfastRampStage==='ascent'&&old.t<B.lip&&t>=B.lip)return Math.abs(q.lateral)<=breakfastHalf(B.lip)-2&&Math.abs(angleDiff(c.a,B.angle))<.75?'launch':'miss';
+    if(t<-.035||!(c.breakfastRampStage==='deck'?breakfastSupported(c,t):c.breakfastRampStage==='ascent'?t<=B.lip+.008&&Math.abs(q.lateral)<=breakfastHalf(t)-2:breakfastFits(c,t)))return 'edge';
+    if(t>B.lip&&t<B.deckStart)return 'edge';
+    if(t>=.985&&old.t<1.035&&t>=old.t&&c.speed>=0)return 'exit';
+    return 'roll';
+  }
+  function breakfastLegalReturn(anchor,main,entry=shortcutFrom){return main.distance<=112&&main.p>=entry-.085&&main.p<=entry+.085&&Math.abs(main.p-anchor)<=.10;}
+  function breakfastHeight(c){return c.onBridge?breakfastSurfaceHeight(breakfastProjection(c).t):0;}
+  // FIX73: shared elevation and body pitch; physics XY stays on the table plane.
+  function breakfastSurfaceHeight(t){const B=breakfastBridge;return B.height*clamp(Math.min(t/B.lip,(1-t)/(1-B.deckEnd)),0,1);}
+  function breakfastRenderHeight(c){if(c.onBridge)return breakfastHeight(c);if(c.bridgeFalling>0)return (c.breakfastFallHeight??breakfastBridge.height)*clamp(c.bridgeFalling/.48,0,1)**2;return 0;}
+  function breakfastRenderPitch(c){if(!c.onBridge||c.bridgeTakeoff||c.jump>0)return 0;const B=breakfastBridge,t=breakfastProjection(c).t;if(t>=0&&t<B.lip)return Math.sin(Math.PI*t/B.lip);if(t>B.deckEnd&&t<=1)return -Math.sin(Math.PI*(t-B.deckEnd)/(1-B.deckEnd));return 0;}
+  // FIX71: presentation only. Keep the vehicle in the correct drawing pass.
+  // Promote the front of a legal approach before the car centre crosses the entry gate.
+  function breakfastVisualAbove(c){
+    if(c.onBridge||c.bridgeFalling>0||c.bridgeExitVisual>0)return true;
+    if(c.bridgeFallAudit||c.bridgeMissActive||c.bridgeMissGrace>0||c.tableFalling>0||c.speed<0||c.jump>0||c.jumpCd>0)return false;
+    const B=breakfastBridge,q=breakfastProjection(c),a=Math.abs(angleDiff(c.a??B.angle,B.angle));
+    if(a>.95||q.t>.045||!breakfastFits(c,0))return false;
+    const reach=(Math.abs(Math.cos(a))*(c.length||45)+Math.abs(Math.sin(a))*(c.width||32))*.5+4;
+    return q.t*B.length>=-reach;
+  }
+  // Render the bridge jump as one continuous arc; null preserves ordinary knife jumps.
+  function breakfastVisualArc(c){
+    if(c.onBridge&&c.jump>0){const t=clamp(1-c.jump/Math.max(.001,c.jumpTotal||breakfastBridge.flight),0,1);return Math.sin(Math.PI*t);}
+    if(c.onBridge||c.bridgeFalling>0||c.bridgeExitVisual>0)return 0;
+    return null;
+  }
   const shortcutSamples=Array.from({length:52},(_,i)=>shortcutPoint(i/51));
   const shortcutNearest=point=>{
     let best={distance:Infinity,t:0,x:0,y:0};
@@ -298,7 +339,7 @@
   };
   function nearestCourse(point,waypoints){
     const main=nearestTrack(point,waypoints),branch=shortcutNearest(point);
-    if(branch.distance+6<main.distance&&branch.distance<35)return {...branch,shortcut:true};
+    if(branch.distance+6<main.distance&&branch.distance<breakfastBridge.half)return {...branch,shortcut:true};
     return {...main,shortcut:false};
   }
   const tangent=(p)=>{const b=trackPoint(p),a=trackPoint(p+0.0003);return Math.atan2(a.y-b.y,a.x-b.x)};
@@ -354,7 +395,7 @@
     return i%29!==0;
   });
   const BAKED_CRUMBS=[...TTR_VISIBLE_EDGE_CRUMBS,...TTR_CRUMB_DIVIDER_MARKERS].map(q=>({x:q[0],y:q[1],r:q[2],seed:q[3]}));
-  function crumbMarkers(routePoints=null,spacing=12){return BAKED_CRUMBS;}
+  function crumbMarkers(routePoints=null,spacing=12){return BAKED_CRUMBS.filter(q=>{const p=breakfastProjection(q);return !((Math.abs(p.t)<.065||Math.abs(p.t-1)<.065)&&Math.abs(p.lateral)<breakfastBridge.toeHalf+q.r+6);});}
   function circleRotatedRect(circle,car,r){const co=Math.cos(car.a),si=Math.sin(car.a),dx=circle.x-car.x,dy=circle.y-car.y;
     const forward=dx*co+dy*si,across=-dx*si+dy*co;
     const closestF=clamp(forward,-(car.length||65)/2,(car.length||65)/2);
@@ -362,7 +403,7 @@
     return (forward-closestF)**2+(across-closestA)**2<=r*r;
   }
   function segmentCircle(a,b,c,r){const dx=b.x-a.x,dy=b.y-a.y,d=dx*dx+dy*dy||1,t=clamp(((c.x-a.x)*dx+(c.y-a.y)*dy)/d,0,1);return Math.hypot(a.x+t*dx-c.x,a.y+t*dy-c.y)<r;}
-  function clawTarget(user,cars,obstacles,range=158,cone=0.30){let result=null,best=Infinity;for(const c of cars){if(c===user||c.done||c.boxTransit>0)continue;const d=distance(user,c);if(d>range||d<10||d>=best)continue;const a=Math.atan2(c.y-user.y,c.x-user.x);if(Math.abs(angleDiff(a,user.a))>cone)continue;if(obstacles.some(o=>o.solid&&segmentCircle(user,c,o,(o.r||20)+2)))continue;best=d;result=c;}return result;}
+  function clawTarget(user,cars,obstacles,range=158,cone=0.30,eligible=null){let result=null,best=Infinity;for(const c of cars){if(c===user||c.done||c.boxTransit>0||(eligible&&!eligible(user,c)))continue;const d=distance(user,c);if(d>range||d<10||d>=best)continue;const a=Math.atan2(c.y-user.y,c.x-user.x);if(Math.abs(angleDiff(a,user.a))>cone)continue;if(obstacles.some(o=>o.solid&&segmentCircle(user,c,o,(o.r||20)+2)))continue;best=d;result=c;}return result;}
   function segmentPointDistance(ax,ay,bx,by,px,py){
     const dx=bx-ax,dy=by-ay,den=dx*dx+dy*dy;
     const t=den>1e-6?clamp(((px-ax)*dx+(py-ay)*dy)/den,0,1):0;
@@ -447,15 +488,66 @@
     const rx=(patch.rx||55)+(car.width||36)*.25,ry=(patch.ry||35)+(car.width||36)*.25;
     return (x*x)/(rx*rx)+(y*y)/(ry*ry)<=1;
   }
-  // SAT for two oriented toy-car rectangles, with mass-weighted positional correction
-  // and short-lived lateral impulse. This avoids the overlap/sticky-pair artefact.
-  function resolveCarContacts(cars){let impacts=0,maxOverlap=0,maxImpulse=0;const hits=[],deckContacts=new Map();
+  // FIS01: SAT retains the established ground footprints. Normal and friction
+  // impulses are equal/opposite; the longitudinal component changes drive speed,
+  // not just a rapidly-decaying hit offset. Arcade caps bound individual delta-v
+  // symmetrically for the pair; no extra per-car speed penalty on contact.
+  function applyContactImpulse(c,fx,fy,ix,iy,rx,ry){
+    const m=bodyMass(c),dvx=ix/m,dvy=iy/m;
+    // Resistance controls persistent propulsion loss, separately from mass.
+    // The remaining component lives in the existing decaying hit velocity.
+    const along=dvx*fx+dvy*fy,transfer=clamp(.72/(c.profile?.impactFactor||1),.52,.88);
+    const old=c.speed,limit=(c.profile?.max||267)*1.42;
+    c.speed=clamp(old+along*transfer,-112,limit);
+    const driveChange=c.speed-old;
+    c.hitVX=(c.hitVX||0)+dvx-fx*driveChange;
+    c.hitVY=(c.hitVY||0)+dvy-fy*driveChange;
+    // Moment about the approximate contact point; inertia uses actual dimensions.
+    const torque=rx*iy-ry*ix;
+    c.hitYaw=clamp((c.hitYaw||0)+torque/Math.max(1,bodyInertia(c))*.28/(c.profile?.stabilityFactor||1),-.9,.9);
+    return Math.hypot(dvx,dvy);
+  }
+  // FIS04: material masses are relative to Scatto GT, not kilograms.
+  function propMass(o){if(Number.isFinite(o.mass)&&o.mass>0)return clamp(o.mass,.04,3);const k=String(o.kind||o.gardenObject||o.type||'');if(/popcorn|leaf|coin|paper|cloth|gust/.test(k))return .08;if(/clip|washer|nut|bolt|pebble|cone|cable/.test(k))return .18;if(/ball|stopper|can|bottle/.test(k)||o.bounceBody||o.labRolling)return .42;return clamp((o.r||24)/100,.12,.65);}
+  function boundHitVelocity(c){const n=Math.hypot(c.hitVX||0,c.hitVY||0);if(n>154){c.hitVX*=154/n;c.hitVY*=154/n;}}
+  function resolvePropContact(c,o,{fixed=false,restitution=fixed ? .12 : .08,maxObjectSpeed=170}={}){
+    if(c.done||c.eliminated||c.tableFalling>0||c.boxTransit>0||c.jump>0||!Number.isFinite(o.r)||o.r<=0)return false;
+    const fx=Math.cos(c.a),fy=Math.sin(c.a),sx=-fy,sy=fx,dx=o.x-c.x,dy=o.y-c.y;
+    const u=dx*fx+dy*fy,v=dx*sx+dy*sy,hl=(c.length||45)/2,hw=(c.width||28)/2;
+    const qx=clamp(u,-hl,hl),qy=clamp(v,-hw,hw),du=u-qx,dv=v-qy,d=Math.hypot(du,dv);
+    if(d>=o.r)return false;
+    let nu,nv,depth;
+    if(d>1e-6){nu=du/d;nv=dv/d;depth=o.r-d;}else if(hl-Math.abs(u)<hw-Math.abs(v)){nu=Math.sign(u||1);nv=0;depth=o.r+hl-Math.abs(u);}else{nu=0;nv=Math.sign(v||1);depth=o.r+hw-Math.abs(v);}
+    const nx=nu*fx+nv*sx,ny=nu*fy+nv*sy,rx=qx*fx+qy*sx,ry=qx*fy+qy*sy;
+    const m=bodyMass(c),om=propMass(o),im=1/m,io=fixed?0:1/om,denom=im+io;
+    const correction=Math.min(60,depth+.20),share=im/denom;
+    c.x-=nx*correction*share;c.y-=ny*correction*share;
+    if(!fixed){o.x+=nx*correction*(1-share);o.y+=ny*correction*(1-share);}
+    const vx=fx*c.speed+(c.hitVX||0)+(c.skidVX||0),vy=fy*c.speed+(c.hitVY||0)+(c.skidVY||0);
+    const closing=(vx-(fixed?0:o.vx||0))*nx+(vy-(fixed?0:o.vy||0))*ny;
+    if(closing<=2)return true;
+    const lever=rx*ny-ry*nx,angular=lever*lever/Math.max(1,bodyInertia(c))*.28/(c.profile?.stabilityFactor||1);
+    let j=Math.min((1+restitution)*closing/(denom+angular),154*m);
+    if(!fixed){const ox=o.vx||0,oy=o.vy||0,along=ox*nx+oy*ny,side2=Math.max(0,ox*ox+oy*oy-along*along);const budget=Math.max(0,Math.sqrt(Math.max(0,maxObjectSpeed**2-side2))-along);j=Math.min(j,budget*om);}
+    if(j<=0)return true;
+    const deltaV=applyContactImpulse(c,fx,fy,-nx*j,-ny*j,rx,ry);boundHitVelocity(c);
+    if(!fixed){o.vx=(o.vx||0)+nx*j/om;o.vy=(o.vy||0)+ny*j/om;if('spin' in o)o.spin=clamp((o.spin||0)+(rx*ny-ry*nx)*j/(om*Math.max(15,o.r)**2)*.08,-5,5);}
+    c.propImpulseCount=(c.propImpulseCount||0)+1;c.maxPropDeltaV=Math.max(c.maxPropDeltaV||0,deltaV);
+    return true;
+  }
+  // Contact-layer heights are supplied by the track, not by visual fade flags.
+  function contactHeight(c,surface=0){const t=c.jump>0?clamp(c.jump/Math.max(.001,c.jumpTotal||c.jump),0,1):0;return (Number.isFinite(surface)?surface:0)+Math.sin(Math.PI*t)*44;}
+  function sameContactLayer(a,b,ha,hb){return Math.abs(ha-hb)<=15;}
+  function resolveCarContacts(cars,{protectBreakfastDeck=true,surfaceOf=null,diagnostics=false}={}){
+    let impacts=0,maxOverlap=0,maxImpulse=0,impulses=0,maxDeltaV=0;
+    const hits=[],details=[],deckContacts=new Map(),seen=new Set();
+    const radii=cars.map(c=>Math.hypot(c.length,c.width)*.5),heights=surfaceOf?new Array(cars.length):null;let layerRejected=0;const rejected=new Set();
+    const heightAt=i=>heights[i]??(heights[i]=contactHeight(cars[i],surfaceOf(cars[i])));
     for(let iteration=0;iteration<3;iteration++)for(let i=0;i<cars.length;i++)for(let j=i+1;j<cars.length;j++){
-      const a=cars[i],b=cars[j];if(a.done||b.done||a.tableFalling>0||b.tableFalling>0||a.boxTransit>0||b.boxTransit>0)continue;
+      const a=cars[i],b=cars[j];if(a.done||b.done||a.eliminated||b.eliminated||a.tableFalling>0||b.tableFalling>0||a.boxTransit>0||b.boxTransit>0)continue;
       const aDeck=!!a.onBridge,bDeck=!!b.onBridge;
-      if(aDeck!==bDeck&&!(a.bridgeExitVisual>0||b.bridgeExitVisual>0))continue;
-      if((a.jump>0||b.jump>0)&&!(aDeck&&bDeck))continue;
-      const dx=b.x-a.x,dy=b.y-a.y;if(dx*dx+dy*dy>12000)continue;
+      const dx=b.x-a.x,dy=b.y-a.y,reach=radii[i]+radii[j];if(dx*dx+dy*dy>reach*reach)continue;
+      if(!heights){if(aDeck!==bDeck&&!(a.bridgeExitVisual>0||b.bridgeExitVisual>0))continue;if((a.jump>0||b.jump>0)&&!(aDeck&&bDeck))continue;}
       const ca=Math.cos(a.a),sa=Math.sin(a.a),cb=Math.cos(b.a),sb=Math.sin(b.a);
       const axes=[[ca,sa],[-sa,ca],[cb,sb],[-sb,cb]];
       let minOverlap=Infinity,nx=0,ny=0;
@@ -467,61 +559,65 @@
         if(over<minOverlap){minOverlap=over;nx=ux*(signed>=0?1:-1);ny=uy*(signed>=0?1:-1);}
       }
       if(minOverlap<=0)continue;
-      const ma=a.profile?.mass||1,mb=b.profile?.mass||1,invA=1/ma,invB=1/mb,total=invA+invB;
-      const correction=(minOverlap+.25)/total;
-      const ax=a.x,ay=a.y,bx=b.x,by=b.y;
+      if(heights&&!sameContactLayer(a,b,heightAt(i),heightAt(j))){const key=i*cars.length+j;if(!rejected.has(key)){rejected.add(key);layerRejected++;}continue;}
+      const ma=bodyMass(a),mb=bodyMass(b),invA=1/ma,invB=1/mb,total=invA+invB;
+      const correction=(minOverlap+.25)/total,ax=a.x,ay=a.y,bx=b.x,by=b.y;
       a.x-=nx*correction*invA;a.y-=ny*correction*invA;
       b.x+=nx*correction*invB;b.y+=ny*correction*invB;
-      // Contacts on the same narrow deck must not propel a legal driver off its edge.
-      if(aDeck&&bDeck){for(const [c,x,y] of [[a,ax,ay],[b,bx,by]]){if(!deckContacts.has(c))deckContacts.set(c,shortcutNearest({x,y}).distance<=44);c.bridgeContactGrace=Math.max(c.bridgeContactGrace||0,.25);}}
+      // Only Colazione Turbo uses this geometry; other decks have their own rules.
+      if(aDeck&&bDeck){for(const [c,x,y] of [[a,ax,ay],[b,bx,by]]){if(protectBreakfastDeck&&!deckContacts.has(c))deckContacts.set(c,shortcutNearest({x,y}).distance<=44);c.bridgeContactGrace=Math.max(c.bridgeContactGrace||0,.25);}}
       maxOverlap=Math.max(maxOverlap,minOverlap);
-      const vax=ca*a.speed+(a.hitVX||0),vay=sa*a.speed+(a.hitVY||0);
-      const vbx=cb*b.speed+(b.hitVX||0),vby=sb*b.speed+(b.hitVY||0);
+      const pair=i*cars.length+j;if(seen.has(pair))continue;seen.add(pair);impacts++;
+      const vax=ca*a.speed+(a.hitVX||0)+(a.skidVX||0),vay=sa*a.speed+(a.hitVY||0)+(a.skidVY||0);
+      const vbx=cb*b.speed+(b.hitVX||0)+(b.skidVX||0),vby=sb*b.speed+(b.hitVY||0)+(b.skidVY||0);
       const closing=(vax-vbx)*nx+(vay-vby)*ny;
-      if(iteration===0)impacts++;
-      if(iteration===0&&closing>3){
-        // Velocity/mass based impulse, capped for arcade stability. Re-run iterations
-        // resolve penetration but do not multiply one contact into multiple impulses.
-        // The six-stat profiles govern impact transfer and stability independently.
-        // Controlled restitution avoids sideways launches while keeping weight visible.
-        const strength=Math.min(166,(1+.10)*closing/total);
-        maxImpulse=Math.max(maxImpulse,strength);
-        a.hitVX=(a.hitVX||0)-strength*nx*invA;
-        a.hitVY=(a.hitVY||0)-strength*ny*invA;
-        b.hitVX=(b.hitVX||0)+strength*nx*invB;
-        b.hitVY=(b.hitVY||0)+strength*ny*invB;
-        const severity=Math.min(1,closing/240);
-        a.speed*=1-(.075/(a.profile?.impactFactor||1))*severity;
-        b.speed*=1-(.075/(b.profile?.impactFactor||1))*severity;
-        // A tiny bounded tangential separation makes sideswipes slide rather than glue.
-        const tx=-ny,ty=nx,relativeSlide=(vax-vbx)*tx+(vay-vby)*ty;
-        const sideImpulse=clamp(relativeSlide*.055,-11,11)/total;
-        a.hitVX=(a.hitVX||0)-tx*sideImpulse*invA;
-        a.hitVY=(a.hitVY||0)-ty*sideImpulse*invA;
-        b.hitVX=(b.hitVX||0)+tx*sideImpulse*invB;
-        b.hitVY=(b.hitVY||0)+ty*sideImpulse*invB;
-        // No giant lateral catapult; high-grip cars regain control more quickly.
-        for(const c of [a,b]){const hv=Math.hypot(c.hitVX||0,c.hitVY||0);if(hv>154){c.hitVX*=154/hv;c.hitVY*=154/hv;}}
-        // Side swipes turn the body slightly; head-on bumps hardly yaw it.
-        const crossA=ca*ny-sa*nx,crossB=cb*ny-sb*nx;
-         a.hitYaw=Math.max(-.9,Math.min(.9,(a.hitYaw||0)-crossA*severity*.52/(Math.max(.8,ma)*(a.profile?.stabilityFactor||1))));
-         b.hitYaw=Math.max(-.9,Math.min(.9,(b.hitYaw||0)+crossB*severity*.52/(Math.max(.8,mb)*(b.profile?.stabilityFactor||1))));
-        if(closing>102){
-          a.impactGrace=Math.max(a.impactGrace||0,.90);
-          b.impactGrace=Math.max(b.impactGrace||0,.90);
-        }
-        if(iteration===0 && closing>55)hits.push({x:(a.x+b.x)/2,y:(a.y+b.y)/2,nx,ny,intensity:Math.min(1,closing/240)});
+      if(closing<=3)continue;
+      // Use a single shared cap, rather than independently clipping each car.
+      let strength=Math.min((1+.08)*closing/total,154*Math.min(ma,mb));
+      const tx=-ny,ty=nx,relativeSlide=(vax-vbx)*tx+(vay-vby)*ty;
+      let sideImpulse=clamp(relativeSlide*.10/total,-strength*.16,strength*.16);
+
+      // Approximate contact manifold: midpoint of the overlap on the tangent,
+      // halfway between facing support planes on the normal. Centre-on-centre
+      // hits produce no yaw, offset corners produce a lever arm.
+      const raN=a.length*.5*Math.abs(nx*ca+ny*sa)+a.width*.5*Math.abs(-nx*sa+ny*ca);
+      const rbN=b.length*.5*Math.abs(nx*cb+ny*sb)+b.width*.5*Math.abs(-nx*sb+ny*cb);
+      const raT=a.length*.5*Math.abs(tx*ca+ty*sa)+a.width*.5*Math.abs(-tx*sa+ty*ca);
+      const rbT=b.length*.5*Math.abs(tx*cb+ty*sb)+b.width*.5*Math.abs(-tx*sb+ty*cb);
+      const n=(ax*nx+ay*ny+raN+bx*nx+by*ny-rbN)*.5;
+      const at=ax*tx+ay*ty,bt=bx*tx+by*ty;
+      const t=(Math.max(at-raT,bt-rbT)+Math.min(at+raT,bt+rbT))*.5;
+      const px=nx*n+tx*t,py=ny*n+ty*t;
+      const la=(px-ax)*ny-(py-ay)*nx,lb=(px-bx)*ny-(py-by)*nx;
+      const angular=.28*(la*la/Math.max(1,bodyInertia(a))/(a.profile?.stabilityFactor||1)+lb*lb/Math.max(1,bodyInertia(b))/(b.profile?.stabilityFactor||1));
+      strength=Math.min(strength,1.08*closing/(total+angular));sideImpulse=clamp(sideImpulse,-strength*.16,strength*.16);
+      const cap=154*Math.min(ma,mb),ratio=Math.min(1,cap/Math.max(1e-6,Math.hypot(strength,sideImpulse)));strength*=ratio;sideImpulse*=ratio;
+      const ix=nx*strength+tx*sideImpulse,iy=ny*strength+ty*sideImpulse;
+      const yawA=a.hitYaw||0,yawB=b.hitYaw||0,driveA=a.speed,driveB=b.speed;
+      const deltaA=applyContactImpulse(a,ca,sa,-ix,-iy,px-ax,py-ay);
+      const deltaB=applyContactImpulse(b,cb,sb,ix,iy,px-bx,py-by);
+      // Preserve the established total transient-velocity safety bound under
+      // sustained pileups. This damping is deliberately non-conservative.
+      for(const c of [a,b]){const hv=Math.hypot(c.hitVX||0,c.hitVY||0);if(hv>154){c.hitVX*=154/hv;c.hitVY*=154/hv;}}
+      if(diagnostics){
+        const snap=(c,fx,fy,vx,vy,drive,yaw)=>({id:c.id,model:c.profile?.id??null,phase:c.p??null,lap:c.lapsCompleted??null,heading:c.a,driveBefore:drive,driveAfter:c.speed,speedBefore:Math.hypot(vx,vy),speedAfter:Math.hypot(fx*c.speed+(c.hitVX||0)+(c.skidVX||0),fy*c.speed+(c.hitVY||0)+(c.skidVY||0)),yawBefore:yaw,yawAfter:c.hitYaw||0});
+        const fa=ca*nx+sa*ny,fb=-cb*nx-sb*ny,front=v=>v>.707?'front':v<-.707?'rear':'side';
+        const sideA=front(fa),sideB=front(fb),type=sideA==='front'&&sideB==='front'?'head-on':(sideA==='front'&&sideB==='rear'||sideB==='front'&&sideA==='rear')?'rear-end':sideA==='side'||sideB==='side'?'side':'other';
+        details.push({a:a.id,b:b.id,massA:ma,massB:mb,x:px,y:py,nx,ny,type,sideA,sideB,closing,deltaA,deltaB,relativeSlide,impulse:strength,angleA:Math.acos(clamp(fa,-1,1))*180/Math.PI,angleB:Math.acos(clamp(fb,-1,1))*180/Math.PI,beforeAfterA:snap(a,ca,sa,vax,vay,driveA,yawA),beforeAfterB:snap(b,cb,sb,vbx,vby,driveB,yawB)});
       }
+      impulses++;maxImpulse=Math.max(maxImpulse,strength);maxDeltaV=Math.max(maxDeltaV,deltaA,deltaB);
+      if(closing>102){a.impactGrace=Math.max(a.impactGrace||0,.90);b.impactGrace=Math.max(b.impactGrace||0,.90);}
+      if(closing>55)hits.push({x:px,y:py,nx,ny,intensity:Math.min(1,closing/240),a:a.id,b:b.id,massA:ma,massB:mb,closing,deltaA,deltaB});
     }
     for(const [c,wasOnDeck] of deckContacts){if(!wasOnDeck)continue;const after=shortcutNearest(c);if(after.t>.04&&after.t<.97&&after.distance>44){const f=44/after.distance;c.x=after.x+(c.x-after.x)*f;c.y=after.y+(c.y-after.y)*f;}}
-    return {impacts,maxOverlap,maxImpulse,hits};
+    return {impacts,maxOverlap,maxImpulse,hits,impulses,maxDeltaV,layerRejected,details};
   }
   function racePosition(car){const laps=Math.max(0,car.lapsCompleted||0),p=mod(car.p||0,1);return laps+p-(p>.90&&!car.flags?.some(Boolean)&&(laps===0||car.lapGateBlocked)?1:0);}
   function pickupCount(referenceLapSeconds){return referenceLapSeconds<45?2:(referenceLapSeconds<=70?3:4);}
   // More rivals share the same pickups: rebalance availability, not spawn count.
   // 2/4/6/8 participants => 11/9/7/5 seconds. Solo time trial stays at 10s.
   function pickupRespawnSeconds(participants){const n=Math.max(1,Math.min(8,Math.round(participants)||1));return n===1?10:Math.max(5,13-n);}
-  return {vehicleFootprint,R15G_FOOTPRINTS,WORLD_W,WORLD_H,LANE_HALF,COURSE_Y_SHIFT,TRACK_LENGTH,sectionNames,sectionRanges,routeAnchors,crumbMarkers,shortcutFrom,shortcutTo,shortcutPoint,shortcutSamples,shortcutNearest,nearestCourse,phaseGap,nearestTrackWindow,junctionPhaseHop,TAU,clamp,mod,lerp,offTrackDynamics,wideCornerRecovery,spoonContactZone,insideTrackLoop,forwardProgress,shortcutViolation,illegalRouteGain,mugBendGate,finishGateCrossing,finishLinePlane,edgeOfTable,stuckRecoveryStep,angleDiff,distance,profiles,trackPoint,tangent,nearestTrack,circleRotatedRect,segmentCircle,clawTarget,rampEntryVisual,rampLaunch,jamHit,bridgeLaneViolation,segmentPointDistance,oilHit,clawPullStep,resolveCarContacts,resolveCarObstacle,resolveBorderContact,stepDriveSpeed,reverseOnlyControl,arcadeRecoveryProtected,pickupSegments,pickupType,racePosition,pickupCount,pickupRespawnSeconds,ttrCalibratedProfile};
+  return {PHYSICS_REVISION,VEHICLE_MASS,bodyMass,bodyInertia,propMass,resolvePropContact,contactHeight,sameContactLayer,vehicleFootprint,R15G_FOOTPRINTS,FIS05_FOOTPRINTS,WORLD_W,WORLD_H,LANE_HALF,COURSE_Y_SHIFT,TRACK_LENGTH,sectionNames,sectionRanges,routeAnchors,crumbMarkers,breakfastBridge,breakfastProjection,breakfastHalf,breakfastFits,breakfastSupported,breakfastEntry,breakfastBridgeEvent,breakfastLegalReturn,breakfastHeight,breakfastSurfaceHeight,breakfastRenderHeight,breakfastRenderPitch,breakfastVisualAbove,breakfastVisualArc,shortcutFrom,shortcutTo,shortcutPoint,shortcutSamples,shortcutNearest,nearestCourse,phaseGap,nearestTrackWindow,junctionPhaseHop,TAU,clamp,mod,lerp,offTrackDynamics,wideCornerRecovery,spoonContactZone,insideTrackLoop,forwardProgress,shortcutViolation,illegalRouteGain,mugBendGate,finishGateCrossing,finishLinePlane,edgeOfTable,stuckRecoveryStep,angleDiff,distance,profiles,trackPoint,tangent,nearestTrack,circleRotatedRect,segmentCircle,clawTarget,rampEntryVisual,rampLaunch,jamHit,bridgeLaneViolation,segmentPointDistance,oilHit,clawPullStep,resolveCarContacts,resolveCarObstacle,resolveBorderContact,stepDriveSpeed,reverseOnlyControl,arcadeRecoveryProtected,pickupSegments,pickupType,racePosition,pickupCount,pickupRespawnSeconds,ttrCalibratedProfile};
 });
 
 
