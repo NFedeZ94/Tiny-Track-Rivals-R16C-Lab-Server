@@ -20,7 +20,7 @@
     "15b-box-biliardo-rules.js": "862f711fbe7d6e088191f2c0c7dd7a3c902ffb4770680c4ab95bedc973ffa6c5",
     "16-desk-drift-track.js": "0443e35411e28f523b1b3d53d39dacc0ee51401f43d35c430a36dbe344aacbca",
     "20-garage-grid.js": "fafe5f776e74f6e1d1a7983c87fca6803aa29d6abebbef133233be7b6b60a7b4",
-    "16b-desk-drift-rules.js": "5dcf169df4c11afe0a0655516b06e02f04af53633326f1650cf9f73ec478067d",
+    "16b-desk-drift-rules.js": "a5c130bfa2b05894ed671be7cc1d190e7c17b030dee36b4a06fd3642eb0497a9",
     "17-bagno-sprint-track.js": "6c188a14495adc8f708889339e1d47f2d97564e8e9ef1372f6bb13f415a8b31a",
     "17b-bagno-sprint-rules.js": "e5b3c40e05a37a4789b2177a9723216e8ad744774939ee1f2cd4cc8b27ede8a0",
     "18-diagnostics-history.js": "84e0766a68b50ae2df147e9aab393b066b5b6217efc6739fe859491f4239c0fd",
@@ -36,6 +36,6 @@
     "29c-sofa-loop-visuals.js": "20b3ed5166b1bc2ea56f76cf4316dde5049e2681b415e506ae8fca144145689c",
     "30-season-tracks.js": "8cf9beb5f98f7d948ea5c8e388e3d89b2bb56d8f2f3ce8b2881d1dcd62526855",
     "30b-season-rules.js": "5f6c40f82352dada66ed1172c82668565c05eb4cbd2bc535211e1f06893ae533",
-    "06-game-legacy.js": "0cef1f71420c30a20faa63f1432063ebbe3ea8833015d4a35a680004ec83e2a6"
+    "06-game-legacy.js": "f3e8c12f3565a2e71dbbf5b739ff710f12b33b3098ccec6f83c8e6d297820973"
   }
 }

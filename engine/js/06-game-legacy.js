@@ -1187,6 +1187,9 @@ function inputFor(c){
  const paced=!human&&isGarden()?DR.cpuThrottle(c,ctl):null;if(paced&&!c.reverseRecovery)return {...paced,brake:false,gas:!!paced.gas&&!paced.brake};if(paced)return paced;
  if((isSeason()||race.trackId==='market-rush'||race.trackId==='sofa-loop'||isGarden())&&!human&&!(c.reverseRecovery>0))return {...ctl,brake:false,gas:!!ctl.gas&&!ctl.brake};
  if(isBath()&&!human&&!(c.reverseRecovery>0)&&(c.onBridge||c.deskTry))return {...ctl,brake:false,gas:!!ctl.gas&&!ctl.brake};
+ // In online racing CPU throttle decisions must survive the reverse-only adapter.
+ // Coasting is not reverse; humans retain identical automatic throttle controls.
+ if(race.mode==='online'&&!human&&!(c.reverseRecovery>0))return {...ctl,gas:!!ctl.gas&&!ctl.brake,brake:false,reverseActive:false,reverseDenied:false};
  const requested=human?!!ctl.brake:c.reverseRecovery>0;
  const allowed=human?!(c.jump>0||c.deskBridge||c.boxTransit>0||c.bridgeTakeoff||c.tableFalling>0):!c.onBridge&&!K.arcadeRecoveryProtected(c);
  // The old field name is kept for keyboard binding and network compatibility.
@@ -1215,7 +1218,7 @@ function startTableFall(c){return ttrRaceSafety.startTableFall(c);}
 const ttrRaceGrid=window.TTRRaceGrid.create({
  profiles,ttrCalibratedProfile,trackPoint,tangent,mod,getRace:()=>race
 });
-function clawLayerCompatible(a,b){if(race?.mode==='online')return circuitId!=='desk-drift'||DR.clawCompatible(a,b);if(circuitId==='desk-drift')return DR.clawCompatible(a,b);return !a.jump&&!b.jump&&Math.abs(collisionSurface(a)-collisionSurface(b))<12&&!!a.onBridge===!!b.onBridge;}
+function clawLayerCompatible(a,b){if(race?.mode==='online'&&circuitId==='desk-drift')return DR.clawCompatible(a,b)&&Math.abs(collisionSurface(a)-collisionSurface(b))<12;if(circuitId==='desk-drift')return DR.clawCompatible(a,b);return !a.jump&&!b.jump&&Math.abs(collisionSurface(a)-collisionSurface(b))<12&&!!a.onBridge===!!b.onBridge;}
 function raceClawTarget(user,cars,obstacles,range,cone){return clawTarget(user,cars,obstacles,range,cone,clawLayerCompatible);}
 const ttrRacePowerups=window.TTRRacePowerups.create({
  getRace:()=>race,getOnlineSession:()=>onlineSession,onlineSend,SND,clawTarget:raceClawTarget,props,distance,showHint,t:(...args)=>t(...args)
