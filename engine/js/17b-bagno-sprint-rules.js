@@ -107,10 +107,10 @@
   if(!c.onBridge&&(p>D.entry+.043||c.aiRecoveryUntil>race.time||c.respawnGrace>0))c.deskTry=false;
   // On the narrow mandatory toothbrush, aim at the actual support axis.
   // No overtaking or oil-avoidance detour may send CPU wheels over its edge.
-  const brushApproach=!c.onBridge&&p>D.brush.start-(race.mode==='online'?.035:.045)&&p<D.brush.end+(race.mode==='online'?.004:.008);
+  const brushApproach=!c.onBridge&&p>D.brush.start-(race.mode==='online'?.065:.045)&&p<D.brush.end+(race.mode==='online'?.004:.008);
   if(brushApproach){const q=D.brushContact(c),u=q.u+Math.max(90,look)/D.brush.length;
    // Do not steer toward the far-side curve while the axle is on the narrow neck.
-   if(q.u<.93){const t=K.clamp(u,-.055,1.04),weight=K.clamp(race.mode==='online'?(q.u+.20)/.16:(q.u+.28)/.21,0,1),w=weight*weight*(3-2*weight);const axisTarget={x:D.brush.P.x+(D.brush.Q.x-D.brush.P.x)*t,y:D.brush.P.y+(D.brush.Q.y-D.brush.P.y)*t};target={x:normal.x+(axisTarget.x-normal.x)*w,y:normal.y+(axisTarget.y-normal.y)*w};}else target=D.point(D.brush.end+Math.max(.005,(u-1)*D.brush.length/D.length));
+   if(q.u<.93){const t=K.clamp(u,-.055,1.04),weight=K.clamp(race.mode==='online'?(q.u+.33)/.24:(q.u+.28)/.21,0,1),w=weight*weight*(3-2*weight);const axisTarget={x:D.brush.P.x+(D.brush.Q.x-D.brush.P.x)*t,y:D.brush.P.y+(D.brush.Q.y-D.brush.P.y)*t};target={x:normal.x+(axisTarget.x-normal.x)*w,y:normal.y+(axisTarget.y-normal.y)*w};}else target=D.point(D.brush.end+Math.max(.005,(u-1)*D.brush.length/D.length));
    // Queue behind nearby cars on the narrow crossing. No side passing here.
    c.aiPassUntil=0;
    // Queue on the actual bridge axis, including cars returning to the centre.
@@ -120,6 +120,7 @@
   const water=window.TTREnvironmentEvents.bridgeWaterLevel?.(race.environmentEvents,c)||0;
   // Anticipate retained sideways motion on wet ceramic; no change to physical grip.
   if(c.onBridge&&water>0){const horizon=hard?.32:.17;target={x:target.x-(c.skidVX||0)*horizon,y:target.y-(c.skidVY||0)*horizon};}
+  if(race.mode==='online'&&brushApproach){const z=D.brushContact(c);if(z.u<.93){const span=K.clamp(80+speed*.20,80,130),u=K.clamp(z.u+span/D.brush.length,-.10,1.04);const w0=K.clamp((z.u+.30)/.18,0,1),w=w0*w0*(3-2*w0);target={x:target.x+(D.brush.P.x+(D.brush.Q.x-D.brush.P.x)*u-target.x)*w,y:target.y+(D.brush.P.y+(D.brush.Q.y-D.brush.P.y)*u-target.y)*w};}}
   const d=K.angleDiff(Math.atan2(target.y-c.y,target.x-c.x),c.a),steer=K.clamp(d*(hard?(brushApproach&&race.mode!=='online'?4.6:3.7):3.3),-1,1);
   if(c.reverseRecovery>0)return {steer:-steer||1,gas:false,brake:true};
   const bend=Math.max(Math.abs(K.angleDiff(D.tangent(p+.017),D.tangent(p))),Math.abs(K.angleDiff(D.tangent(p+.029),D.tangent(p+.012))));
@@ -129,6 +130,10 @@
   if(brushApproach){const q=D.brushContact(c);if(q.u<.10){const m=c.bathBrushApproachStats??={samples:0,slowSamples:0,oilSamples:0,trafficSamples:0,minSpeed:null,sumSpeed:0,sumDesired:0};m.samples++;m.sumSpeed+=speed;m.sumDesired+=desired;m.minSpeed=m.minSpeed===null?speed:Math.min(m.minSpeed,speed);if(speed<cap*.55)m.slowSamples++;if(oil.slow)m.oilSamples++;if(lead)m.trafficSamples++;}}
   if(c.onBridge&&water>0){const edge=D.shortcutNearest(c).distance;const wetLimit=cap*(hard?.92:.82)*(1-.18*water*K.clamp((edge-10)/40,0,1));desired=Math.min(desired,wetLimit);}
   if(hard&&!(c.aiRecoveryUntil>race.time)&&!(c.respawnGrace>0))desired=Math.min(cap,desired*hardPaceGain+(brushApproach?3:4));
+  // Online CPU only: enter centred, coast earlier and never use hard pace gain to cancel the safe cap.
+  if(race.mode==='online'&&brushApproach){const z=D.brushContact(c),heading=Math.abs(K.angleDiff(c.a,brushAxis)),off=Math.abs(z.side);const safe=off>38||heading>.45?125:off>20||heading>.22?165:205;desired=Math.min(desired,safe,c.bathRejoinUntil>race.time?150:Infinity);}
+  if(race.mode==='online'&&(c.onBridge||c.deskTry)){const z=D.shortcutNearest(c);desired=Math.min(desired,Math.abs(d)>.28||z.distance>28?145:205);}
+
   const brake=c.speed>desired+(brushApproach?5:12)&&c.speed>(brushApproach?8:70);return {steer,gas:!brake&&(desired>=cap*(hard?.94:.96)||c.speed<desired+(hard&&!brushApproach?10:5)),brake};
  }
  // Preserve legitimate falls, but limit the lateral displacement and impulse

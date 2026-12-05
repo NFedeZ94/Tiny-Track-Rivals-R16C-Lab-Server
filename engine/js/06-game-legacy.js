@@ -1146,7 +1146,9 @@ function recoverCar(c,reason='edge'){if(isSeason()||isSofa())DR.restoreBefore(c)
    if(safe&&prior&&prior.lap===c.lapsCompleted&&race.time-prior.t<12&&K.phaseGap(prior.p,safe.p)<.012){const old=(c.bathSafeHistory||[]).slice().reverse().find(q=>q.laps===safe.laps&&K.forwardProgress(q.p,safe.p)>=.013&&K.forwardProgress(q.p,safe.p)<=.06);if(old){c.routePinch={phase:old.p,safe:{...old,flags:old.flags.slice()}};c.offtrackEntry=null;}}
    if(safe)c.bathLastRecovery={p:safe.p,lap:c.lapsCompleted,t:race.time};}
   c.bathBrushOff=0;c.bathBrush=false;c.bridgeOffSeconds=0;c.bathBrushSpinHeading=null;c.bathChoicePending=false;
-  if(reason==='bath-toothbrush-fall'&&c!==race.player){c.bathRejoinUntil=race.time+5;c.aiPassUntil=0;c.aiPassCooldown=race.time+5;c.reverseRecovery=0;}
+  if(reason==='bath-toothbrush-fall'&&(race.mode==='online'?!onlineSession?.members[c.id]:c!==race.player)){c.bathRejoinUntil=race.time+7;c.aiPassUntil=0;c.aiPassCooldown=race.time+7;c.reverseRecovery=0;
+   if(race.mode==='online'){const safe=c.routePinch?.safe||c.offtrackEntry||c.lastValidPosition;const earlier=safe&&(c.bathSafeHistory||[]).slice().reverse().find(q=>q.laps===c.lapsCompleted&&K.forwardProgress(q.p,safe.p)>=.018&&K.forwardProgress(q.p,safe.p)<=.065&&q.p<D.brush.start-.008&&!D.wet(q));if(earlier){c.routePinch={phase:earlier.p,safe:{...earlier,flags:earlier.flags.slice()}};c.offtrackEntry=null;}c.deskTry=false;c.bathChoicePending=false;}}
+
   // A valid completed lap is committed; stale pre-finish checkpoints cannot undo it.
   const committed=c.lapsCompleted||0;
   const safe=c.routePinch?.safe||c.offtrackEntry||c.lastValidPosition;
@@ -1155,7 +1157,13 @@ function recoverCar(c,reason='edge'){if(isSeason()||isSofa())DR.restoreBefore(c)
    c.lastValidPosition=snapshot;c.lastCheckpoint=p;c.offtrackEntry=null;c.routePinch={phase:p,safe:snapshot};
   }
  }
- const result=ttrRaceSafety.recoverCar(c,reason);if(isGarden()&&c!==race.player){c.gardenRetryUntil=race.time+4;c.aiRecoveryUntil=race.time+1.5;c.aiPassUntil=0;c.aiProgressWindow=null;c.aiOilSeen=null;}return result;
+ const result=ttrRaceSafety.recoverCar(c,reason);
+ if(race.mode==='online'&&!onlineSession?.members[c.id]){
+  const visit=(race.elim?.round||0)+':'+c.lapsCompleted;
+  if(isGarage()&&(reason==='garage-bridge-fall'||reason==='garage-route-cut'&&Math.abs(c.p-D.entry)<.065)){c.deskTry=false;c.deskChoiceVisit=visit;c.deskRetryUntil=race.time+8;c.aiPassUntil=0;c.aiPassCooldown=race.time+5;}
+  if(isBreakfast()&&(reason==='bridge-cut'||reason==='junction-cut')){c.tryShortcut=false;c.shortcutDecisionLap=visit;c.aiRecoveryUntil=race.time+1.5;c.aiPassUntil=0;}
+ }
+ if(isGarden()&&c!==race.player){c.gardenRetryUntil=race.time+4;c.aiRecoveryUntil=race.time+1.5;c.aiPassUntil=0;c.aiProgressWindow=null;c.aiOilSeen=null;}return result;
 }
 // Guard a real geometric crossing between two non-adjacent curves.
 // An abrupt phase jump is only suspicious at the known adjacent hairpin pair.
@@ -1196,7 +1204,11 @@ function inputFor(c){
  const out=K.reverseOnlyControl(c.speed,{...ctl,brake:requested},c.profile.max,allowed);
  return out;
 }
-function inputForBase(c){const ctl=ttrRaceDrivers.inputFor(c);if(c===race.player||race.mode==='online'&&onlineSession?.members[c.id]||isBox()||isGarden()||isMarket()||isSeason()||c.onBridge)return ctl;const p=c.routeStableP??c.p,a=tangent(p+.008);return window.TTREnvironmentEvents.planSurface(c,race,ctl,a,q=>(isSofa()?DR.roadNear(q,p,.045).distance<DR.roadNear(q,p,.045).halfWidth-(c.width||36)*.5-8:nearestTrackWindow(q,points,p,.045).distance<LANE_HALF-(c.width||36)*.5-8)&&!props.some(o=>o.solid&&distance(q,o)<(o.r||20)+30)&&!race.cars.some(o=>o!==c&&!o.done&&!o.eliminated&&distance(q,o)<48)&&!race.oils.some(o=>o.owner!==c.id&&distance(q,o)<(o.r||34)+24)&&(!isBath()||!Bath.wet(q)));}
+function inputForBase(c){const ctl=ttrRaceDrivers.inputFor(c);
+ // The mandatory narrow toothbrush already has its own hazard-aware driver.
+ // Do not let the generic off-axis surface detour replace that safe trajectory.
+ if(race.mode==='online'&&isBath()&&!onlineSession?.members[c.id]&&!c.onBridge){const p=c.routeStableP??c.p;if(p>D.brush.start-.065&&p<D.brush.end+.004)return ctl;}
+ if(c===race.player||race.mode==='online'&&onlineSession?.members[c.id]||isBox()||isGarden()||isMarket()||isSeason()||c.onBridge)return ctl;const p=c.routeStableP??c.p,a=tangent(p+.008);return window.TTREnvironmentEvents.planSurface(c,race,ctl,a,q=>(isSofa()?DR.roadNear(q,p,.045).distance<DR.roadNear(q,p,.045).halfWidth-(c.width||36)*.5-8:nearestTrackWindow(q,points,p,.045).distance<LANE_HALF-(c.width||36)*.5-8)&&!props.some(o=>o.solid&&distance(q,o)<(o.r||20)+30)&&!race.cars.some(o=>o!==c&&!o.done&&!o.eliminated&&distance(q,o)<48)&&!race.oils.some(o=>o.owner!==c.id&&distance(q,o)<(o.r||34)+24)&&(!isBath()||!Bath.wet(q)));}
 function bridgeFall(c){const height=isBreakfast()?Base.breakfastHeight(c):0;const result=ttrRaceSafety.bridgeFall(c);if(result!==false&&isBreakfast())c.breakfastFallHeight=height;if(result!==false&&race.mode==='career'&&isBreakfast()&&c.bridgeFallAudit)c.careerBreakfastMisses=(c.careerBreakfastMisses||0)+1;return result;}
 function breakfastMissReturn(c,dt){
  const a=c.bridgeFallAudit;const main=nearestTrack(c,points);a.elapsed+=dt;a.travel=(a.travel||0)+Math.min(40,Math.hypot(c.x-(a.lastX??c.x),c.y-(a.lastY??c.y)));a.lastX=c.x;a.lastY=c.y;
