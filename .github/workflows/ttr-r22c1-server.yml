@@ -1,8 +1,10 @@
-name: R22D - Verifica e prepara server R22C.1
+name: R22D.3 - Autorizzazioni WebSocket Altare
 
 on:
   push:
     branches: [deploy-r22c1]
+    paths:
+      - '.github/workflows/ttr-r22c1-server.yml'
   workflow_dispatch:
 
 permissions:
@@ -33,7 +35,46 @@ jobs:
           unzip -oq TTR-R22C1-SERVER-CANDIDATE.zip -d "$RUNNER_TEMP/r22c1"
           cd "$RUNNER_TEMP/r22c1"
           test "$(cat engine/version.txt)" = 'R22C.1-engine-candidate'
-          node -e "const assert=require('node:assert/strict'); const e=require('./engine.cjs'); assert.equal(e.TRACKS.length,12); assert.equal(e.roster().length,20);"
+          node -e "const a=require('node:assert/strict'),e=require('./engine.cjs');a.equal(e.TRACKS.length,12);a.equal(e.roster().length,20);"
+          cp server.js "$RUNNER_TEMP/r22c1-original-server.js"
+
+      - name: Applica patch R22D.3 con controlli esatti
+        working-directory: ${{ runner.temp }}/r22c1
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('server.js')
+          s=p.read_text(encoding='utf-8')
+          def replace(old,new):
+              global s
+              assert s.count(old)==1, ('Ancora inattesa',old[:120],s.count(old))
+              s=s.replace(old,new,1)
+          replace("const HOSTING_REVISION='R22C.1-candidate';", """const HOSTING_REVISION='R22C.1-candidate';
+          const WS_ADMISSION_REVISION='R22D.3-origin-guard';
+          const TTR_PUBLIC_ORIGINS=Object.freeze(['https://tiny-track-rivals-online.go.altare.global','https://nfedez94.github.io']);""")
+          replace(' const sessions=new Map(),queue=[],startQueue=[]; let queueAt=0;',""" const wsAdmission={revision:WS_ADMISSION_REVISION,accepted:0,wrongPath:0,originDenied:0,capacityDenied:0,closing:0,badHandshake:0};
+           const lastWsLog=Object.create(null);
+           function rejectWs(reason,origin){
+            wsAdmission[reason]++;
+            const now=Date.now();
+            if(now-(lastWsLog[reason]||0)>=10000){
+             lastWsLog[reason]=now;
+             console.warn('[TTR WS DENY] '+JSON.stringify({reason,origin:typeof origin==='string'?origin.slice(0,200):null,count:wsAdmission[reason]}));
+            }
+           }
+           const sessions=new Map(),queue=[],startQueue=[]; let queueAt=0;""")
+          replace('hostMetrics:{...hostMetrics,compactSnapshots},counters}', 'hostMetrics:{...hostMetrics,compactSnapshots},counters,wsAdmission}')
+          old=r"""if(closing){socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');return;}const origin=req.headers.origin;if(req.url!=='/ws-r16'||(!(allowNoOrigin&&!origin)&&!allowed.has(origin))||peers.size>=MAX_PEERS){socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');return;}"""
+          new=r"""const origin=req.headers.origin;if(closing){rejectWs('closing',origin);socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');return;}const reason=req.url!=='/ws-r16'?'wrongPath':(!(allowNoOrigin&&!origin)&&!allowed.has(origin))?'originDenied':peers.size>=MAX_PEERS?'capacityDenied':null;if(reason){rejectWs(reason,origin);socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');return;}"""
+          replace(old,new)
+          replace('if(!ws)return;p.ws=ws;peers.add(p);','if(!ws){rejectWs(\'badHandshake\',origin);return;}wsAdmission.accepted++;p.ws=ws;peers.add(p);')
+          replace("const origins=(process.env.TTR_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);", "const origins=[...TTR_PUBLIC_ORIGINS,...(process.env.TTR_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean)];")
+          replace('const s=createService({origins});let stopping=',"console.log('[TTR WS CONFIG] '+JSON.stringify({revision:WS_ADMISSION_REVISION,altareAllowed:origins.includes(TTR_PUBLIC_ORIGINS[0]),githubAllowed:origins.includes(TTR_PUBLIC_ORIGINS[1])}));const s=createService({origins});let stopping=")
+          p.write_text(s,encoding='utf-8')
+          PY
+          node --check server.js
 
       - name: Test mirati R22C
         working-directory: ${{ runner.temp }}/r22c1
@@ -48,34 +89,74 @@ jobs:
         timeout-minutes: 15
         run: npm test
 
-      - name: Avvio reale e controllo Health locale
+      - name: Avvio reale e test autorizzazioni WebSocket
         working-directory: ${{ runner.temp }}/r22c1
         shell: bash
         run: |
           set -euo pipefail
-          PORT=18080 NODE_ENV=production TTR_MAX_ACTIVE_RACES=1 TTR_COMPACT_SNAPSHOTS=1 node server.js > "$RUNNER_TEMP/r22c1-start.log" 2>&1 &
+          PORT=18080 NODE_ENV=production TTR_ALLOWED_ORIGINS='https//nfedez94.github.io,https://extra.example' TTR_MAX_ACTIVE_RACES=1 TTR_COMPACT_SNAPSHOTS=1 node server.js > "$RUNNER_TEMP/r22d3-start.log" 2>&1 &
           pid=$!
-          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; cat "$RUNNER_TEMP/r22c1-start.log"' EXIT
-          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:18080/health > "$RUNNER_TEMP/r22c1-health.json"
-          node -e 'const a=require("node:assert/strict"),h=require(process.argv[1]);a.equal(h.ok,true);a.equal(h.release,"R22C.1-candidate");a.equal(h.engine,"R22C.1-engine-candidate");a.equal(h.tracks.length,12);a.equal(h.vehicles,20);a.equal(h.tickHz,60);a.equal(h.snapshotHz,20);a.equal(h.limits.activeRaces,1);console.log(JSON.stringify(h,null,2));' "$RUNNER_TEMP/r22c1-health.json"
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; cat "$RUNNER_TEMP/r22d3-start.log"' EXIT
+          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:18080/health > "$RUNNER_TEMP/r22d3-health.json"
+          node - "$RUNNER_TEMP/r22d3-health.json" <<'NODE'
+          const a=require('node:assert/strict'),h=require(process.argv[2]);
+          a.equal(h.ok,true);a.equal(h.release,'R22C.1-candidate');
+          a.equal(h.hostingRevision,'R22C.1-candidate');a.equal(h.wsAdmission.revision,'R22D.3-origin-guard');
+          a.equal(h.engine,'R22C.1-engine-candidate');a.equal(h.protocol,'ttr-r16a-2');
+          a.equal(h.tracks.length,12);a.equal(h.vehicles,20);a.equal(h.tickHz,60);a.equal(h.snapshotHz,20);a.equal(h.limits.activeRaces,1);
+          NODE
+          node <<'NODE'
+          const http=require('node:http'),crypto=require('node:crypto'),a=require('node:assert/strict');
+          function probe(origin,path='/ws-r16'){
+            return new Promise((resolve,reject)=>{
+              const key=crypto.randomBytes(16).toString('base64');
+              const headers={Connection:'Upgrade',Upgrade:'websocket','Sec-WebSocket-Version':'13','Sec-WebSocket-Key':key};
+              if(origin!==undefined)headers.Origin=origin;
+              const req=http.request({hostname:'127.0.0.1',port:18080,path,headers});
+              req.on('upgrade',(res,socket)=>{
+                socket.destroy();
+                try{a.equal(res.headers['sec-websocket-accept'],crypto.createHash('sha1').update(key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64'));resolve(res.statusCode);}catch(e){reject(e);}
+              });
+              req.on('response',res=>{res.resume();resolve(res.statusCode);});
+              req.on('error',reject);req.setTimeout(5000,()=>req.destroy(new Error('Timeout handshake')));req.end();
+            });
+          }
+          (async()=>{
+            const cases=[
+              ['https://tiny-track-rivals-online.go.altare.global','/ws-r16',101],
+              ['https://nfedez94.github.io','/ws-r16',101],
+              ['https://extra.example','/ws-r16',101],
+              ['https://nfedez94.github.io.evil.example','/ws-r16',403],
+              ['https://untrusted.example','/ws-r16',403],
+              [undefined,'/ws-r16',403],
+              ['https://nfedez94.github.io','/wrong',403]
+            ];
+            for(const [origin,path,expected] of cases){const status=await probe(origin,path);console.log(String(origin)+' '+path+' => '+status);a.equal(status,expected);}
+            const res=await fetch('http://127.0.0.1:18080/health',{signal:AbortSignal.timeout(5000)});a.equal(res.status,200);const h=await res.json();
+            a.equal(h.wsAdmission.accepted,3);a.equal(h.wsAdmission.originDenied,3);a.equal(h.wsAdmission.wrongPath,1);
+            console.log('PASS: origini esplicite, configurazione extra, rifiuti e contatori');
+          })().catch(e=>{console.error(e);process.exitCode=1;});
+          NODE
 
-      - name: Installa sorgenti verificati solo nel branch di deploy
+      - name: Installa solo server.js dopo tutti i test
         shell: bash
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = 'refs/heads/deploy-r22c1'
-          rm -rf engine
-          unzip -oq TTR-R22C1-SERVER-CANDIDATE.zip -d .
-          git add -A -- engine
-          while IFS= read -r file; do
-            git add -- "$file"
-          done < <(unzip -Z1 TTR-R22C1-SERVER-CANDIDATE.zip)
+          original="$RUNNER_TEMP/r22c1-original-server.js"
+          patched="$RUNNER_TEMP/r22c1/server.js"
+          if ! cmp -s server.js "$original" && ! cmp -s server.js "$patched"; then
+            echo '::error::server.js nel branch diverge dallo ZIP originale e dalla patch: installazione annullata.'
+            exit 1
+          fi
+          cp "$patched" server.js
+          git add -- server.js
           if git diff --cached --quiet; then
-            echo 'Sorgenti gia allineati.'
+            echo 'Patch gia installata.'
           else
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git commit -m 'R22D: installa server R22C.1 verificato'
+            git commit -m 'R22D.3: autorizza origini TTR e traccia rifiuti WebSocket'
             git push origin HEAD:refs/heads/deploy-r22c1
           fi
-          echo 'Branch pronto per il collaudo su Altare.'
+          echo 'Server pronto per il deploy Altare.'
