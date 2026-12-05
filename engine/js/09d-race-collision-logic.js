@@ -34,9 +34,14 @@ function handleCars() {
  const narrow=race.trackId==='bagno-sprint'?window.TTRBathRules:race.trackId==='desk-drift'?window.TTRDeskRules:race.trackId==='garage-grid'?window.TTRGarageRules:race.trackId==='giardino-mini-gp'?window.TTRGardenRules:null;
  const before=narrow?active.map(c=>[c,narrow.contactSnapshot(c)]):[];
  const boxBefore=race.trackId==='box-di-biliardo'&&race.mode!=='online'?active.filter(c=>!c.boxTransit&&!c.done&&!c.eliminated&&Math.hypot(c.x-window.TTRBoxTrack.entryPocket.x,c.y-window.TTRBoxTrack.entryPocket.y)<180).map(c=>[c,c.x,c.y]):[];
- const contacts=resolveCarContacts(active,{protectBreakfastDeck:race.trackId==='colazione-turbo',surfaceOf:race.mode==='online'?null:collisionSurface,diagnostics:race.mode!=='online'});
+ const contacts=resolveCarContacts(active,{protectBreakfastDeck:race.trackId==='colazione-turbo',surfaceOf:collisionSurface,diagnostics:true});
  for(const [c,x,y] of boxBefore)if(Math.hypot(c.x-x,c.y-y)>.6)c.boxTrafficContactAt=race.time;
  race.collisionCount=(race.collisionCount||0)+contacts.impacts;
+ if(race.mode==='online'){
+  const t=race.onlineContacts??={seq:0,impulses:0,layerRejected:0,maxDeltaV:0,events:[]};
+  t.impulses+=contacts.impulses;t.layerRejected+=contacts.layerRejected;t.maxDeltaV=Math.max(t.maxDeltaV,contacts.maxDeltaV);
+  for(const h of contacts.details){if(h.impulse<=24)continue;t.events.push({seq:++t.seq,time:+race.time.toFixed(3),a:h.a,b:h.b,impulse:+h.impulse.toFixed(2),type:h.type,deltaA:+h.deltaA.toFixed(2),deltaB:+h.deltaB.toFixed(2)});if(t.events.length>48)t.events.shift();}
+ }
  if(contacts.impulses||contacts.layerRejected){const summary=race.vehicleCollisionSummary??={revision:'FIS05',impulseSteps:0,maxDeltaV:0,strongContacts:0,events:[],eventsDropped:0,layerRejected:0};summary.layerRejected+=contacts.layerRejected;summary.impulseSteps+=contacts.impulses;summary.maxDeltaV=Math.max(summary.maxDeltaV,contacts.maxDeltaV);summary.strongContacts+=contacts.hits.length;
  for(const h of contacts.hits){if(summary.events.length>=120){summary.eventsDropped++;continue;}summary.events.push({time:+race.time.toFixed(3),a:h.a,b:h.b,massA:h.massA,massB:h.massB,closing:+h.closing.toFixed(2),deltaA:+h.deltaA.toFixed(2),deltaB:+h.deltaB.toFixed(2)});}} // pair contacts per simulation step; not unique crashes
 
