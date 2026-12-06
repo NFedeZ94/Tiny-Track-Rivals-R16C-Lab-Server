@@ -107,10 +107,10 @@
   if(!c.onBridge&&(p>D.entry+.043||c.aiRecoveryUntil>race.time||c.respawnGrace>0))c.deskTry=false;
   // On the narrow mandatory toothbrush, aim at the actual support axis.
   // No overtaking or oil-avoidance detour may send CPU wheels over its edge.
-  const brushApproach=!c.onBridge&&p>D.brush.start-(race.mode==='online'?.065:.045)&&p<D.brush.end+(race.mode==='online'?.004:.008);
+  const brushApproach=!c.onBridge&&p>D.brush.start-(.065)&&p<D.brush.end+(race.mode==='online'?.004:.008);
   if(brushApproach){const q=D.brushContact(c),u=q.u+Math.max(90,look)/D.brush.length;
    // Do not steer toward the far-side curve while the axle is on the narrow neck.
-   if(q.u<.93){const t=K.clamp(u,-.055,1.04),weight=K.clamp(race.mode==='online'?(q.u+.33)/.24:(q.u+.28)/.21,0,1),w=weight*weight*(3-2*weight);const axisTarget={x:D.brush.P.x+(D.brush.Q.x-D.brush.P.x)*t,y:D.brush.P.y+(D.brush.Q.y-D.brush.P.y)*t};target={x:normal.x+(axisTarget.x-normal.x)*w,y:normal.y+(axisTarget.y-normal.y)*w};}else target=D.point(D.brush.end+Math.max(.005,(u-1)*D.brush.length/D.length));
+   if(q.u<.93){const t=K.clamp(u,-.055,1.04),weight=K.clamp((q.u+.33)/.24,0,1),w=weight*weight*(3-2*weight);const axisTarget={x:D.brush.P.x+(D.brush.Q.x-D.brush.P.x)*t,y:D.brush.P.y+(D.brush.Q.y-D.brush.P.y)*t};target={x:normal.x+(axisTarget.x-normal.x)*w,y:normal.y+(axisTarget.y-normal.y)*w};}else target=D.point(D.brush.end+Math.max(.005,(u-1)*D.brush.length/D.length));
    // Queue behind nearby cars on the narrow crossing. No side passing here.
    c.aiPassUntil=0;
    // Queue on the actual bridge axis, including cars returning to the centre.
@@ -134,6 +134,8 @@
   if(race.mode==='online'&&brushApproach){const z=D.brushContact(c),heading=Math.abs(K.angleDiff(c.a,brushAxis)),off=Math.abs(z.side);const safe=off>38||heading>.45?125:off>20||heading>.22?165:205;desired=Math.min(desired,safe,c.bathRejoinUntil>race.time?150:Infinity);}
   if(race.mode==='online'&&(c.onBridge||c.deskTry)){const z=D.shortcutNearest(c);desired=Math.min(desired,Math.abs(d)>.28||z.distance>28?145:205);}
 
+  if(brushApproach){const z=D.brushContact(c),heading=Math.abs(K.angleDiff(c.a,brushAxis)),off=Math.abs(z.side);const safe=off>38||heading>.45?125:off>20||heading>.22?165:Infinity;desired=Math.min(desired,safe,c.bathRejoinUntil>race.time?150:Infinity);}
+  if(c.onBridge||c.deskTry){const z=D.shortcutNearest(c);if(Math.abs(d)>.28||z.distance>28)desired=Math.min(desired,145);}
   const brake=c.speed>desired+(brushApproach?5:12)&&c.speed>(brushApproach?8:70);return {steer,gas:!brake&&(desired>=cap*(hard?.94:.96)||c.speed<desired+(hard&&!brushApproach?10:5)),brake};
  }
  // Preserve legitimate falls, but limit the lateral displacement and impulse

@@ -61,6 +61,17 @@ function environment(c,old,dt,race,recover,SND){let p=G.mod(c.routeStableP??c.p,
   const committed=clamp(prior+advance,0,1),lag=Math.abs(q.p-committed)*b.length;
   c.gardenBranchCredit=Math.max(0,credit-Math.abs(advance)*b.length);
   if((q.p>=.94&&q.distance<=b.half+15&&exitOk&&committed>=.92)||(prior>.85&&q.distance>b.half+8&&exitOk&&Math.abs(R.diff(exitNear.p,p))<.035)){const id=b.id;c.onBridge=false;c.gardenBranch=null;c.gardenAim=null;c.gardenRoute=null;c.gardenBranchSample=null;c.gardenBranchCredit=0;c.gardenFall=0;c.offtrack=false;c.routePinch=null;c.routeStableP=exitNear.p;c.routeResolvedNear={...exitNear,p:exitNear.p,shortcut:false};c.shortcutCompleted=(c.shortcutCompleted||0)+1;log(race,c,'exit',id);finishHandoff(c,race,exitNear.p);if(c===race.player)SND.sfx('landing');return true;}
+  // R22E-E: a low exit ramp can merge laterally into the same valid road.
+  // Use previously credited deck progress and continuous local road motion,
+  // never the untrusted nearest-deck projection alone. A latched fall is
+  // handled above and cannot be cancelled by this handoff.
+  if(b.id==='upper-bridge'&&prior>=.70&&q.p>=.78&&G.bridgeHeight(q.p)<=8&&q.distance>b.halfAt(q.p)+10&&travel>.01&&travel<=28&&observed<=28&&exitOk&&exitNear.distance<=G.half-10){
+   const prevRoad=R.localNearest(old,b.exit,.025),step=R.diff(exitNear.p,prevRoad.p)*G.main.length,roadGlobal=G.main.nearest(c);
+   const reached=(c.gardenBranchTravel||0)>=prior*b.length*.65-65;
+   if(reached&&prevRoad.distance<=G.half-5&&Math.abs(R.diff(roadGlobal.p,exitNear.p))<.003&&Math.abs(R.diff(exitNear.p,p))<.035&&step>=-travel*1.25&&step<=travel*1.9+3){
+    const id=b.id;c.onBridge=false;c.gardenBranch=null;c.gardenCandidate=null;c.gardenAim=null;c.gardenRoute={sample:{x:c.x,y:c.y},credit:0};c.gardenBranchSample=null;c.gardenBranchCredit=0;c.gardenFall=0;c.gardenRetryUntil=race.time+3;c.offtrack=false;c.routePinch=null;c.routeStableP=exitNear.p;c.routeResolvedNear={...exitNear,p:exitNear.p,shortcut:false};c.routeDecision='garden-branch-exit-road';c.shortcutFailed=(c.shortcutFailed||0)+1;log(race,c,'exit-road',id);finishHandoff(c,race,exitNear.p);return true;
+   }
+  }
   if(legal&&lag<Math.max(32,b.length*.08)){c.gardenBranchT=committed;c.gardenFall=0;c.offtrack=false;c.routePinch=null;c.routeStableP=b.entry+(b.exit-b.entry)*committed;c.routeResolvedNear={...q,p:c.routeStableP,shortcut:true};return true;}
   if(legal&&moved>.05)c.gardenBranchT=committed;
   const road=G.main.nearest(c),from=c.gardenEntryRoadP??b.entry,roadDelta=R.diff(road.p,from),roadUnits=Math.abs(roadDelta)*G.main.length;
@@ -88,7 +99,9 @@ function drive(c,race,s,worldProps=[]){const p=G.mod(c.routeStableP??c.p,1),n=R.
  if(chosen){const q=chosen.nearest(c),ahead=R.diff(chosen.entry,p)*G.main.length;
   if(!b&&ahead>look*1.35){const approach=G.mod(p+Math.min(look,ahead)/G.main.length,1);const entry=chosen.point(0),ep=G.main.point(chosen.entry),a=G.tangent(chosen.entry),side=clamp((entry.x-ep.x)*-Math.sin(a)+(entry.y-ep.y)*Math.cos(a),-G.half*.45,G.half*.45);target=G.offset(approach,side);}
   else {const step=chosen.id==='upper-bridge'?(q.p<.27?51:q.p<.34?43:48):46;target=chosen.point(Math.min(1,q.p+step/chosen.length));if(s.pace>=.999&&chosen.id==='upper-bridge'&&!b){const forward=Math.max(0,Math.min(q.p,.24));target=chosen.point(Math.min(.35,forward+75/chosen.length));}}
-  if(q.p>.94)target=G.main.point(chosen.exit+.009);
+  if(b&&chosen.id==='upper-bridge'&&c.gardenBranchT>=.65){
+   const t=Math.min(q.p,c.gardenBranchT+.045),ahead=Math.min(1,t+34/chosen.length),deck=chosen.point(ahead),road=G.main.point(chosen.exit+.009),u=G.ease(clamp((t-.92)/.08,0,1));target={x:deck.x+(road.x-deck.x)*u,y:deck.y+(road.y-deck.y)*u};
+  }else if(q.p>.94)target=G.main.point(chosen.exit+.009);
  }
  if(!chosen&&window.TTRRacingIntelligence&&!branches.some(x=>Math.abs(R.diff(p,x.entry))<.055||Math.abs(R.diff(p,x.exit))<.020))target=window.TTRRacingIntelligence.plan(c,race,s,T,p,G.mod(p+look/G.main.length,1),target,{obstacles:worldProps.filter(o=>o.gardenObject==='rock'||o.solid),valid:q=>R.localNearest(q,G.mod(p+look/G.main.length,1),.025).distance<G.half-(c.width||35)*.5-12});
  if(!chosen&&s.pace>=.949&&!c.offtrack&&!c.respawnGrace&&!c.reverseRecovery&&!branches.some(x=>Math.abs(R.diff(p,x.entry))<.035)){
@@ -100,7 +113,7 @@ function drive(c,race,s,worldProps=[]){const p=G.mod(c.routeStableP??c.p,1),n=R.
   if(nearHazards.some(o=>seg(target,o)<o.r+(c.width||35)*.5+7)){const offsets=[0,-40,40,-65,65],qs=offsets.map(d=>G.offset(phase,d)).filter(safe),score=q=>Math.min(...nearHazards.map(o=>seg(q,o)-o.r-(c.width||35)*.5));const best=qs.sort((a,b)=>score(b)-score(a))[0];if(best&&score(best)>score(target)+6)target=best;}
   if(window.TTRRaceDrivers?.avoidOil&&race.oils?.length){const plan=window.TTRRaceDrivers.avoidOil(c,race,s,target,a,safe,worldProps,{maxOffset:s.pace>=.999?76:66,filter:o=>!o.deskDeck&&!o.gardenBranch});target=plan.target;}
  }else c.aiOilSeen=null;
- const angle=K.angleDiff(Math.atan2(target.y-c.y,target.x-c.x),c.a);const steer=clamp(angle*(chosen&&s.pace>=.999?6:4),-1,1);const slow=s.pace>=.999&&chosen?.id==='upper-bridge'&&(!b||chosen.nearest(c).p<.34)&&R.diff(chosen.entry,p)<.019;const saucerPace=race.mode==='online'&&chosen?.id==='saucer-jump'&&(!!b||R.diff(chosen.entry,p)<.024);const cap=saucerPace?(b?185:200):slow?((c.width||35)>36?180:205):Infinity;return c.reverseRecovery>0?{steer:-steer||1,gas:false,brake:true}:{steer,gas:c.speed<cap,brake:c.speed>cap+9,gardenSpeedControl:slow||saucerPace};}
+ const angle=K.angleDiff(Math.atan2(target.y-c.y,target.x-c.x),c.a);const steer=clamp(angle*(chosen&&s.pace>=.999?6:4),-1,1);const slow=s.pace>=.999&&chosen?.id==='upper-bridge'&&(!b||chosen.nearest(c).p<.34)&&R.diff(chosen.entry,p)<.019;const saucerPace=race.mode==='online'&&chosen?.id==='saucer-jump'&&(!!b||R.diff(chosen.entry,p)<.024);const exitPace=!!b&&b.id==='upper-bridge'&&c.gardenBranchT>=.62;const cap=exitPace?190:saucerPace?(b?185:200):slow?((c.width||35)>36?180:205):Infinity;return c.reverseRecovery>0?{steer:-steer||1,gas:false,brake:true}:{steer,gas:c.speed<cap,brake:c.speed>cap+9,gardenSpeedControl:slow||saucerPace||exitPace};}
 // Forward braking is an AI-only control, distinct from the user's reverse button.
 function cpuThrottle(c,ctl){if(!ctl.gardenSpeedControl||c.reverseRecovery>0||c.speed<0)return null;return {...ctl,brake:!!ctl.brake&&c.speed>Math.max(7,(c.profile?.max||250)*.10),reverseActive:false,reverseDenied:false};}
 function renderRampPose(c){if(c.gardenFallLatched){const u=clamp((c.gardenFall||0)/.24,0,1);return {above:u<1,hop:(c.gardenFallStartHeight||0)*(1-u*u)*Math.cos(70*Math.PI/180)};}const b=active(c)||branches.find(b=>b.id==='upper-bridge'&&b.id===c.gardenCandidate?.id)||(c.onBridge?branches.slice().sort((a,b)=>a.nearest(c).distance-b.nearest(c).distance)[0]:null);if(!b)return {above:false,hop:0};const q=b.nearest(c),height=b.id==='upper-bridge'?G.bridgeHeight(q.p):G.saucerHeight(q.p),edge=G.ease((b.halfAt(q.p)+15-q.distance)/15),hop=height*edge*Math.cos(70*Math.PI/180);return {above:hop>0||!!active(c),hop};}

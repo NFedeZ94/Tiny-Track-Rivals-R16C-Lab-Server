@@ -21,13 +21,13 @@
     "16-desk-drift-track.js": "0443e35411e28f523b1b3d53d39dacc0ee51401f43d35c430a36dbe344aacbca",
     "20-garage-grid.js": "fafe5f776e74f6e1d1a7983c87fca6803aa29d6abebbef133233be7b6b60a7b4",
     "16b-desk-drift-rules.js": "5393ab45952215435ee514cadf90c5eabeafc61f04bcd967a70c6aa469ea7e8f",
-    "17-bagno-sprint-track.js": "6c188a14495adc8f708889339e1d47f2d97564e8e9ef1372f6bb13f415a8b31a",
-    "17b-bagno-sprint-rules.js": "5ce4c0ab5b9e0d703c6e8778907fafc211db3ccb56e43e25d7d03b4bcac7e6d2",
+    "17-bagno-sprint-track.js": "b8f5c5c293c3ca26b074292dede5450de3766b5cafb5dbb04e1b9fe9965e2368",
+    "17b-bagno-sprint-rules.js": "8e519e02a9d97d51a4680438a4cc615110e1af8c7044f6c21f5cf550eeab2200",
     "18-diagnostics-history.js": "84e0766a68b50ae2df147e9aab393b066b5b6217efc6739fe859491f4239c0fd",
     "27-garden-track.js": "bdcbc9f7a77e9c3d06a975ed3cef28bc5bd64d47a6831b0c86b5e18e60fd4ac5",
     "27a-garden-paving.js": "7872d64360ac0a91b021d3e7f6894437436bad58b056ecfc74430c4f3283023c",
     "27b-garden-rules.js": "ab903cd478949a4b99f0535d30d41eb02594111c29931cf521904d71c2477deb",
-    "27c-garden-engine-adapter.js": "696e0a0dae7f7bd763ea89717c8d2cf6d7bc12967f08aec5f10f85fd8d4a1683",
+    "27c-garden-engine-adapter.js": "4b1c0d9e40d0d650625748a352e7690e70fd236b60eca2483e9521c9a31366b5",
     "19-environment-events.js": "7e1fbed56d826c10925e89f92bb1fb29a5ffb861196b3f142cc7d1832a72b457",
     "21-online-netcode.js": "88af8d52bf5af6a0b297cb034186da65886d00c94481012130f980fcb1986088",
     "28-market-rush.js": "e0b49069abeee0c1cfd78b91cc5d2eb8b13c390e52b30b845e4ee133062e5884",
@@ -36,6 +36,6 @@
     "29c-sofa-loop-visuals.js": "20b3ed5166b1bc2ea56f76cf4316dde5049e2681b415e506ae8fca144145689c",
     "30-season-tracks.js": "8cf9beb5f98f7d948ea5c8e388e3d89b2bb56d8f2f3ce8b2881d1dcd62526855",
     "30b-season-rules.js": "04db78082db4d4e11d324e950599c713080e04c1ec9dbb604aadb68b52473b48",
-    "06-game-legacy.js": "824ebc49779ea6585c311ee07cd5ebc3304ab0d2688bf96c251ecda9054d40a1"
+    "06-game-legacy.js": "dbfb380055e3201f16aeeaf1d91935d50cc31a837938d6044f8a702f392b9e24"
   }
 }

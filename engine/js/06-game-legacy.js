@@ -665,6 +665,42 @@ function drawRaceProp(ctx,o){
  if(!isBreakfast())return;
  if(!o.staticSprite){drawObstacle(ctx,o);return;}const {cv,pad}=o.staticSprite;ctx.drawImage(cv,o.x-pad,o.y-pad,pad*2,pad*2);
 }
+// R22E-E2: the knife grants a hop over jam, never a shortcut across the bend.
+// Two directed, finite road cross-sections certify the actual swept path.
+// Their half-width matches the existing 138u driving corridor plus 8u tolerance.
+function knifeRouteBegin(c){
+ const near=nearestTrackWindow(c,points,.747,.035),prior=c.lastValidPosition;
+ const p=clamp(near.p-.006,.705,.741),fallback={...trackPoint(p),p,a:tangent(p),laps:c.lapsCompleted,flags:c.flags.slice(),mugApexPassed:!!c.mugApexPassed,elimDistance:c.elimDistance};
+ const safe=prior&&prior.laps===c.lapsCompleted&&prior.p>=.695&&prior.p<=.747?{...prior,flags:prior.flags.slice()}:fallback;
+ c.knifeRoute={lap:c.lapsCompleted,start:near.p,safe,gates:[false,false],missed:[false,false]};
+ ttrRaceSafety.bridgeLog(c,'knife-launch',{anchor:safe.p});
+}
+function knifeRouteStep(c,old,near){
+ const a=c.knifeRoute;if(!a)return 'none';
+ if(c.lapsCompleted!==a.lap){c.knifeRoute=null;return 'none';}
+ const step=Math.hypot(c.x-old.x,c.y-old.y),gates=[.805,.835];
+ for(let i=0;i<gates.length;i++){
+  const p=gates[i],q=trackPoint(p),angle=tangent(p),tx=Math.cos(angle),ty=Math.sin(angle);
+  const u=(old.x-q.x)*tx+(old.y-q.y)*ty,v=(c.x-q.x)*tx+(c.y-q.y)*ty;
+  if(u>=0&&v<0&&a.gates[i]&&Math.abs(near.p-p)<.025){const k=u/(u-v),x=old.x+(c.x-old.x)*k,y=old.y+(c.y-old.y)*k,lateral=-(x-q.x)*ty+(y-q.y)*tx;
+   if(Math.abs(lateral)<=146){for(let j=i;j<gates.length;j++){a.gates[j]=false;a.missed[j]=false;}}}
+  if(u<0&&v>=0){const k=-u/(v-u),x=old.x+(c.x-old.x)*k,y=old.y+(c.y-old.y)*k,lateral=-(x-q.x)*ty+(y-q.y)*tx;
+   if(step<=40&&Math.abs(lateral)<=146&&Math.abs(near.p-p)<.025&&(i===0||a.gates[i-1])){if(!a.gates[i])ttrRaceSafety.bridgeLog(c,'knife-gate',{gate:i+1,lateral:+lateral.toFixed(1)});a.gates[i]=true;a.missed[i]=false;}
+   else if(!a.gates[i])a.missed[i]=true;
+  }
+ }
+ // Returning to the approach is allowed. A verified crossing clears only
+ // after the full bend, not at landing. Collision/landing grace never grants a gate.
+ if(!c.jump&&near.distance<=138&&near.p>=.68&&near.p<a.start-.027){c.knifeRoute=null;return 'none';}
+ const missing=gates.findIndex((p,i)=>!a.gates[i]&&((near.p>=p+.018&&near.p<.995)||(near.p<.05&&a.missed[i])));
+ if(missing>=0&&near.distance<=138){
+  c.routeDecision={kind:'knife-curve-cut',gate:missing+1,gatePhase:gates[missing],candidatePhase:near.p,roadDistance:near.distance,airborne:!!c.jump};
+  c.routePinch={phase:a.safe.p,safe:a.safe};c.offtrackEntry=a.safe;
+  ttrRaceSafety.bridgeLog(c,'knife-curve-cut',{gate:missing+1,candidate:near.p});c.knifeRoute=null;return 'reject';
+ }
+ if(!c.jump&&a.gates.every(Boolean)&&near.distance<=138&&near.p>=.853&&near.p<.98){ttrRaceSafety.bridgeLog(c,'knife-curve-cleared');c.knifeRoute=null;}
+ return 'none';
+}
 function contactWithProp(c,o,previous=null){
  if(isSeason())return DR.contact(c,o,resolveCarObstacle);
  if(isSofa())return o.type==='sofa-visual'?false:DR.contact(c,o,resolveCarObstacle);
@@ -724,7 +760,7 @@ function contactWithProp(c,o,previous=null){
  const bladeRange=hitAlong>=jumpBladeStart&&hitAlong<=jumpBladeEnd;
  const bladeTouched=along>=jumpBladeStart-halfWidth&&along<=jumpBladeEnd+halfWidth&&Math.abs(across)<=triggerHalf+halfLength;
  if(c.speed>72&&heading>.24&&crossed&&bladeRange&&c.jumpCd<=0&&(c.knifeCd||0)<=0){
-   c.jump=1.13;c.jumpTotal=1.13;c.jumpCd=1.54;c.knifeCd=1.2;
+   c.jump=1.13;c.jumpTotal=1.13;c.jumpCd=1.54;c.knifeCd=1.2;if(isBreakfast())knifeRouteBegin(c);
    c.speed=Math.max(c.speed,113);
    if(race&&c===race.player)SND.sfx('spoon');
    return true;
@@ -1136,7 +1172,7 @@ function initRace(mode){
 }
 // One recovery path for excessive shortcut, tabletop edge and blocked obstacles.
 // All recoveries are silent on the HUD; the audio cue is subtle and never prints text.
-function recoverCar(c,reason='edge'){if(isSeason()||isSofa())DR.restoreBefore(c);if(isMarket())DR.restoreBefore(c);if(isGarden())DR.reset(c);
+function recoverCar(c,reason='edge'){c.knifeRoute=null;if(isSeason()||isSofa())DR.restoreBefore(c);if(isMarket())DR.restoreBefore(c);if(isGarden())DR.reset(c);
  if(isBox())c.boxRailRejoin=null;
  if(isDesk()&&!isBath()){c.deskExitRamp=false;if((reason==='desk-bridge-fall'||reason==='garage-bridge-fall')&&c!==race.player){c.deskRetryUntil=race.time+5;c.aiPassUntil=0;c.aiPassCooldown=race.time+4;}}
  c.aiOilSeen=null;c.inkPlan=null;
@@ -1158,6 +1194,12 @@ function recoverCar(c,reason='edge'){if(isSeason()||isSofa())DR.restoreBefore(c)
   }
  }
  const result=ttrRaceSafety.recoverCar(c,reason);
+ if(isBath()&&(race.mode==='online'?!onlineSession?.members[c.id]:c!==race.player)){
+  if(reason==='bath-shortcut-fall'||reason==='bath-shortcut-cut'||reason==='bath-water'){
+   c.deskTry=false;c.bathChoicePending=false;c.deskChoiceVisit=(race.elim?.round||0)+':'+c.lapsCompleted;c.aiPassUntil=0;c.aiPassCooldown=race.time+4;
+  }
+ }
+
  if(race.mode==='online'&&!onlineSession?.members[c.id]){
   const visit=(race.elim?.round||0)+':'+c.lapsCompleted;
   if(isGarage()&&(reason==='garage-bridge-fall'||reason==='garage-route-cut'&&Math.abs(c.p-D.entry)<.065)){c.deskTry=false;c.deskChoiceVisit=visit;c.deskRetryUntil=race.time+8;c.aiPassUntil=0;c.aiPassCooldown=race.time+5;}
@@ -1189,8 +1231,44 @@ function useItem(c){
  if((desk||bath)&&c&&race?.oils.length>count){for(let i=count;i<race.oils.length;i++)DR.markOil(c,race.oils[i]);}
  return result;
 }
+// R22E-E3: honor AI throttle decisions offline as well as online.
+// A short forward traffic prediction prevents repeated pushing of a slower car.
+function cpuTrafficPace(c,ctl,cars,layerOf){
+ if(c.reverseRecovery>0)return ctl;
+ const speed=Math.max(0,c.speed||0),fx=Math.cos(c.a),fy=Math.sin(c.a);
+ let cap=Infinity;
+ if(!c.jump&&!c.bridgeTakeoff&&!c.bridgeFalling&&!c.bridgeMissActive&&!c.boxTransit&&!c.deskBridge&&!c.tableFalling){
+  for(const o of cars){
+   if(o===c||o.done||o.eliminated||o.tableFalling>0||o.bridgeFalling>0||o.boxTransit||o.deskBridge)continue;
+   const dx=o.x-c.x,dy=o.y-c.y,forward=dx*fx+dy*fy,side=-dx*fy+dy*fx;
+   if(forward<=0||forward>170||Math.abs(side)>85)continue;
+   if(Math.abs(layerOf(c)-layerOf(o))>15)continue;
+   const cos=Math.cos(o.a-c.a),sin=Math.sin(o.a-c.a),
+    halfL=((c.length||45)+(o.length||45)*Math.abs(cos)+(o.width||30)*Math.abs(sin))*.5,
+    halfW=((c.width||30)+(o.width||30)*Math.abs(cos)+(o.length||45)*Math.abs(sin))*.5;
+   const gap=forward-halfL,otherV=Math.max(0,(o.speed||0)*cos+(o.hitVX||0)*fx+(o.hitVY||0)*fy+(o.skidVX||0)*fx+(o.skidVY||0)*fy);
+   const closing=Math.max(0,speed+(c.hitVX||0)*fx+(c.hitVY||0)*fy-otherV);
+   const horizon=Math.min(.38,Math.max(.06,gap/Math.max(1,closing))),
+    otherSide=(o.speed||0)*sin-(o.hitVX||0)*fy+(o.hitVY||0)*fx-(o.skidVX||0)*fy+(o.skidVY||0)*fx,
+    ownSide=-(c.hitVX||0)*fy+(c.hitVY||0)*fx-(c.skidVX||0)*fy+(c.skidVY||0)*fx,
+    projectedSide=side+(otherSide-ownSide)*horizon;
+   // A clear adjacent lane remains free for overtaking. Only the swept overlap matters.
+   if(Math.abs(side)>halfW+3&&Math.abs(projectedSide)>halfW+3&&Math.sign(side)===Math.sign(projectedSide))continue;
+   if(gap>Math.max(18,closing*.32+closing*closing/650+8))continue;
+   const desired=Math.max(0,Math.min(otherV+(gap-8)*2.1,Math.sqrt(Math.max(0,otherV*otherV+2*320*Math.max(0,gap-8)))));
+   cap=Math.min(cap,desired);
+  }
+ }
+ const trafficBrake=speed>cap+5,trafficCoast=speed>=cap-2;
+ const brake=speed>7&&(!!ctl.brake||trafficBrake);
+ const gas=!brake&&!ctl.brake&&!trafficCoast&&!!ctl.gas;
+ return {...ctl,gas,brake,reverseActive:false,reverseDenied:false};
+}
 function inputFor(c){
  const ctl=inputForBase(c),human=race.mode==='online'?!!onlineSession?.members[c.id]:c===race.player;
+ // Keep the existing ramp launch/flight control; no new braking in a committed jump.
+ if(!human&&Array.isArray(race.cars)&&!(c.reverseRecovery>0)&&['colazione-turbo','bagno-sprint','playroom-panic'].includes(race.trackId)&&!c.bridgeTakeoff&&!(c.jump>0))return cpuTrafficPace(c,ctl,race.cars,o=>Base.contactHeight(o,collisionSurface(o)));
+
  // FIX22: enable short forward braking only for Garden AI with an explicit request.
  const paced=!human&&isGarden()?DR.cpuThrottle(c,ctl):null;if(paced&&!c.reverseRecovery)return {...paced,brake:false,gas:!!paced.gas&&!paced.brake};if(paced)return paced;
  if((isSeason()||race.trackId==='market-rush'||race.trackId==='sofa-loop'||isGarden())&&!human&&!(c.reverseRecovery>0))return {...ctl,brake:false,gas:!!ctl.gas&&!ctl.brake};
@@ -1207,7 +1285,7 @@ function inputFor(c){
 function inputForBase(c){const ctl=ttrRaceDrivers.inputFor(c);
  // The mandatory narrow toothbrush already has its own hazard-aware driver.
  // Do not let the generic off-axis surface detour replace that safe trajectory.
- if(race.mode==='online'&&isBath()&&!onlineSession?.members[c.id]&&!c.onBridge){const p=c.routeStableP??c.p;if(p>D.brush.start-.065&&p<D.brush.end+.004)return ctl;}
+ if(isBath()&&(race.mode==='online'?!onlineSession?.members[c.id]:c!==race.player)&&!c.onBridge){const p=c.routeStableP??c.p;if(p>D.brush.start-.065&&p<D.brush.end+.004)return ctl;}
  if(c===race.player||race.mode==='online'&&onlineSession?.members[c.id]||isBox()||isGarden()||isMarket()||isSeason()||c.onBridge)return ctl;const p=c.routeStableP??c.p,a=tangent(p+.008);return window.TTREnvironmentEvents.planSurface(c,race,ctl,a,q=>(isSofa()?DR.roadNear(q,p,.045).distance<DR.roadNear(q,p,.045).halfWidth-(c.width||36)*.5-8:nearestTrackWindow(q,points,p,.045).distance<LANE_HALF-(c.width||36)*.5-8)&&!props.some(o=>o.solid&&distance(q,o)<(o.r||20)+30)&&!race.cars.some(o=>o!==c&&!o.done&&!o.eliminated&&distance(q,o)<48)&&!race.oils.some(o=>o.owner!==c.id&&distance(q,o)<(o.r||34)+24)&&(!isBath()||!Bath.wet(q)));}
 function bridgeFall(c){const height=isBreakfast()?Base.breakfastHeight(c):0;const result=ttrRaceSafety.bridgeFall(c);if(result!==false&&isBreakfast())c.breakfastFallHeight=height;if(result!==false&&race.mode==='career'&&isBreakfast()&&c.bridgeFallAudit)c.careerBreakfastMisses=(c.careerBreakfastMisses||0)+1;return result;}
 function breakfastMissReturn(c,dt){
@@ -1217,7 +1295,7 @@ function breakfastMissReturn(c,dt){
    c.bridgeFallAudit=null;c.bridgeEntrySafe=null;c.bridgeLandingActive=false;c.bridgeMissActive=false;c.bridgeMissPenalty=0;c.bridgeMissGrace=.55;c.routeStableP=main.p;c.auditP=main.p;c.auditTravel=0;c.auditOutsideTime=0;c.auditBridge=false;c.offtrack=false;c.offtrackEntry=null;c.offtrackSeconds=0;c.p=main.p;c.lastP=main.p;if(race.mode==='elimination'){c.elimPrevP=main.p;c.elimPrevX=c.x;c.elimPrevY=c.y;c.elimTravelSinceCredit=0;}return 'return';
  }
  // FIX72: late failures cannot credit the exit, nor leave an orphaned attempt for an entire sector.
- if(a.elapsed>3.5){ttrRaceSafety.bridgeLog(c,'illegal-return',{mainP:main.p,anchor:a.safe.p,elapsed:+a.elapsed.toFixed(3)});c.routePinch=null;c.offtrackEntry=a.safe;c.lastValidPosition=a.safe;recoverCar(c,'bridge-cut');return 'recover';}
+ if(a.elapsed>3.5){c.routeDecision={kind:'breakfast-bridge-illegal-return',mainP:main.p,roadDistance:main.distance,anchor:a.safe.p,elapsed:a.elapsed,travel:a.travel};ttrRaceSafety.bridgeLog(c,'illegal-return',{mainP:main.p,anchor:a.safe.p,elapsed:+a.elapsed.toFixed(3)});c.routePinch=null;c.offtrackEntry=a.safe;c.lastValidPosition=a.safe;recoverCar(c,'bridge-cut');return 'recover';}
  return 'pending';
 }
 function startTableFall(c){return ttrRaceSafety.startTableFall(c);}
@@ -1464,6 +1542,7 @@ function update(dt,refreshHud=true){clock+=dt;if(!race)return;if(race.mode==='on
  if(bridgeGuard==='pending'){c.routeResolvedNear=null;continue;}
  let near=c.onBridge?{...shortcutNearest(c),shortcut:true}:nearestCourse(c,points);
  if(near.shortcut&&!c.onBridge&&!c.bridgeTakeoff&&!c.bridgeLandingActive&&!c.bridgeMissActive)near={...nearestTrack(c,points),shortcut:false};
+ if(isBreakfast()&&c.knifeRoute&&knifeRouteStep(c,{x:oldX,y:oldY},nearestTrack(c,points))==='reject'){recoverCar(c,'knife-curve-cut');continue;}
  const routeCheck=junctionContinuity(c,near,oldX,oldY,dt);
  if(routeCheck.penalty){recoverCar(c,'junction-cut');continue;}
  near=routeCheck.near;c.routeResolvedNear=near;

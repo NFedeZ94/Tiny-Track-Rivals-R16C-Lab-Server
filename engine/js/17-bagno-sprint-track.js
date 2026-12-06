@@ -35,11 +35,11 @@
   return u<=.10?brushHalfAt(u):brushDeckHalf(u);
  }
  function brushHeight(u){const ramp=t=>{t=K.clamp(t,0,1);const e=.12;return t<e?t*t/(2*e*(1-e)):t>1-e?1-(1-t)*(1-t)/(2*e*(1-e)):(t-e/2)/(1-e);};return 72*ramp(u/brushStart)*ramp((1-u)/(1-brushEnd));}
- function brushPose(c){const q=brushContact(c),p=c.routeStableP??c.p;if(c.onBridge||c.jump>0||q.u<=0||q.u>=1||Math.abs(q.side)>brushRampHalf(q.u)+3||(Number.isFinite(p)&&(p<brush.start-.018||p>brush.end+.018)))return {height:0,bump:0,above:false};const moving=Math.min(1,Math.abs(c.speed??200)/140);let bump=0;for(const u of brushRibs){const d=Math.abs(q.u-u)*brush.length;if(d<9)bump=Math.max(bump,6*(.5+.5*Math.cos(Math.PI*d/9))*moving);}return {height:brushHeight(q.u),bump,above:true};}
+ function brushPose(c){const q=brushContact(c),p=c.routeStableP??c.p;if(c.onBridge||c.jump>0||q.u<=0||q.u>=1||Math.abs(q.side)>brushLimit(c,q.u)||(Number.isFinite(p)&&(p<brush.start-.018||p>brush.end+.018)))return {height:0,bump:0,above:false};const moving=Math.min(1,Math.abs(c.speed??200)/140);let bump=0;for(const u of brushRibs){const d=Math.abs(q.u-u)*brush.length;if(d<9)bump=Math.max(bump,6*(.5+.5*Math.cos(Math.PI*d/9))*moving);}return {height:brushHeight(q.u),bump,above:true};}
  function brushDeckHalf(u){return Math.min(brush.half,brushHalfAt(u));}
  // A body overhang is not a fall. The centre of the supported axle may reach
  // the edge; a small contact tolerance absorbs sampling and collision jitter.
- function brushLimit(c,u){return brushRampHalf(u)+4;}
+ function brushLimit(c,u){return brushRampHalf(u)+8;}
  function brushSupported(c){const q=brushContact(c);return q.u<=.10||q.u>=1||Math.abs(q.side)<=brushLimit(c,q.u);}
 
  // A small arcade grade: negative downhill, positive uphill. No vertical teleport.
