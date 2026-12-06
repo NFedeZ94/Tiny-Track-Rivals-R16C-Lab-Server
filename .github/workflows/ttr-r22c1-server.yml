@@ -1,4 +1,4 @@
-name: R22E-D - Rientro Garage e compatibilita Altare
+name: R22E-E3 - Fluidita traiettorie traffico CPU e supporto Bagno
 
 on:
   push:
@@ -585,6 +585,332 @@ jobs:
           R22ED_TEST
           node --test verify-r22ed.cjs verify-r22ec.cjs verify-r22eb.cjs
 
+      - name: Applica R22E-E sopra R22E-D verificata
+        working-directory: ${{ runner.temp }}/r22c1
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in server.js engine.cjs engine/manifest.json engine/js/09d-race-collision-logic.js engine/js/27c-garden-engine-adapter.js engine/js/19-environment-events.js engine/js/06-game-legacy.js engine/js/16b-desk-drift-rules.js snapshot-wire.js engine/js/17b-bagno-sprint-rules.js engine/js/30b-season-rules.js; do
+            mkdir -p "$(dirname "$RUNNER_TEMP/r22ee-baseline/$f")"
+            cp "$f" "$RUNNER_TEMP/r22ee-baseline/$f"
+          done
+          cat > "$RUNNER_TEMP/r22ee-patch.py" <<'R22EE_PATCH'
+          from pathlib import Path
+          import sys,hashlib,json,re
+          mode=sys.argv[1]; root=Path(sys.argv[2])
+          def edit(path,pairs):
+           p=root/path;s=p.read_text()
+           for a,b in pairs:
+            assert s.count(a)==1,(str(p),a[:100],s.count(a));s=s.replace(a,b,1)
+           p.write_text(s)
+          garden='engine/js/27c-garden-engine-adapter.js' if mode=='server' else 'js/27c-garden-engine-adapter.js'
+          edit(garden,[
+           ("  if(legal&&lag<Math.max(32,b.length*.08))",'''  // R22E-E: a low exit ramp can merge laterally into the same valid road.
+            // Use previously credited deck progress and continuous local road motion,
+            // never the untrusted nearest-deck projection alone. A latched fall is
+            // handled above and cannot be cancelled by this handoff.
+            if(b.id==='upper-bridge'&&prior>=.70&&q.p>=.78&&G.bridgeHeight(q.p)<=8&&q.distance>b.halfAt(q.p)+10&&travel>.01&&travel<=28&&observed<=28&&exitOk&&exitNear.distance<=G.half-10){
+             const prevRoad=R.localNearest(old,b.exit,.025),step=R.diff(exitNear.p,prevRoad.p)*G.main.length,roadGlobal=G.main.nearest(c);
+             const reached=(c.gardenBranchTravel||0)>=prior*b.length*.65-65;
+             if(reached&&prevRoad.distance<=G.half-5&&Math.abs(R.diff(roadGlobal.p,exitNear.p))<.003&&Math.abs(R.diff(exitNear.p,p))<.035&&step>=-travel*1.25&&step<=travel*1.9+3){
+              const id=b.id;c.onBridge=false;c.gardenBranch=null;c.gardenCandidate=null;c.gardenAim=null;c.gardenRoute={sample:{x:c.x,y:c.y},credit:0};c.gardenBranchSample=null;c.gardenBranchCredit=0;c.gardenFall=0;c.gardenRetryUntil=race.time+3;c.offtrack=false;c.routePinch=null;c.routeStableP=exitNear.p;c.routeResolvedNear={...exitNear,p:exitNear.p,shortcut:false};c.routeDecision='garden-branch-exit-road';c.shortcutFailed=(c.shortcutFailed||0)+1;log(race,c,'exit-road',id);finishHandoff(c,race,exitNear.p);return true;
+             }
+            }
+            if(legal&&lag<Math.max(32,b.length*.08))'''),
+           ("  if(q.p>.94)target=G.main.point(chosen.exit+.009);",'''  if(b&&chosen.id==='upper-bridge'&&c.gardenBranchT>=.65){
+             const t=Math.min(q.p,c.gardenBranchT+.045),ahead=Math.min(1,t+34/chosen.length),deck=chosen.point(ahead),road=G.main.point(chosen.exit+.009),u=G.ease(clamp((t-.92)/.08,0,1));target={x:deck.x+(road.x-deck.x)*u,y:deck.y+(road.y-deck.y)*u};
+            }else if(q.p>.94)target=G.main.point(chosen.exit+.009);''')])
+          p=root/garden;s=p.read_text();old='const cap=slow?((c.width||35)>36?180:205):Infinity;';old2='const cap=saucerPace?(b?185:200):slow?((c.width||35)>36?180:205):Infinity;';prefix='const exitPace=!!b&&b.id===\'upper-bridge\'&&c.gardenBranchT>=.62;'
+          if old2 in s:
+           s=s.replace(old2,prefix+'const cap=exitPace?190:saucerPace?(b?185:200):slow?((c.width||35)>36?180:205):Infinity;',1).replace('gardenSpeedControl:slow||saucerPace','gardenSpeedControl:slow||saucerPace||exitPace',1)
+          else:
+           assert s.count(old)==1;s=s.replace(old,prefix+'const cap=exitPace?190:slow?((c.width||35)>36?180:205):Infinity;',1).replace('gardenSpeedControl:slow','gardenSpeedControl:slow||exitPace',1)
+          p.write_text(s)
+          if mode=='server':
+           edit('server.js',[("networkRevision:'R22C-binary-v1',gameplayRevision:'R22E-D'","networkRevision:'R22C-binary-v1',gameplayRevision:'R22E-E'"),("type:'hello',release:RELEASE,gameplayRevision:'R22E-D'","type:'hello',release:RELEASE,gameplayRevision:'R22E-E'")]);p=root/'engine/manifest.json';m=json.loads(p.read_text());n='27c-garden-engine-adapter.js';m['modules'][n]=hashlib.sha256((root/'engine/js'/n).read_bytes()).hexdigest();p.write_text(json.dumps(m,indent=2)+'\n')
+          elif mode=='client':
+           edit('js/21-online-netcode.js',[
+           ('const latest=t.lastTick*1000/60,limit=latest+(debt>250?75:100),target=Math.min(limit,now-t.offset+clamp((rtt??90)/2,0,35));','const latest=t.lastTick*1000/60,limit=latest+(debt>250?75:100),target=Math.min(limit-25,now-t.offset+clamp((rtt??90)/2,0,25)-20);'),
+           ('const step=clamp(dt*1000,0,100),prev=t.localPlay,rate=1+clamp((target-prev)*.002,-.30,.08);','const step=clamp(dt*1000,0,100),prev=t.localPlay,rate=Math.min(1+clamp((target-prev)*.003,-.25,.08),clamp((limit-prev)/35,.30,1.08));'),
+           ('const limit=latest+100,desired=Math.min(target-20,limit);','const limit=latest+100,desired=Math.min(target,limit-25);'),
+           ('return Math.max(previous,Math.min(limit,previous+clamp(dt*1000,0,100)*(1+clamp((desired-previous)*.008,-.25,.25))));','return Math.max(previous,Math.min(limit,previous+clamp(dt*1000,0,100)*Math.min(1+clamp((desired-previous)*.004,-.22,.12),clamp((limit-previous)/35,.30,1.12))));'),
+           ('return clamp(Math.max(clamp((rtt??90)/2,0,25),Number.isFinite(previousMs)?previousMs-latest:0),0,cap);','return clamp(Number.isFinite(previousMs)?previousMs-latest:clamp((rtt??90)/2,0,20),0,cap);'),
+           ('function pose(frames,target,maxExtra=100,local=false)', '''// Shape-preserving Hermite interpolation: tangents are derived from actual
+          // neighboring samples, not commanded speed. Never overshoot the interval.
+          function smoothAxis(p,a,b,q,ta,tb,tp,tq,u){const span=tb-ta,d=b-a;if(!Number.isFinite(d)||Math.abs(d)<1e-8||span<=0)return a+d*u;const v=d/span;
+           const tangent=(l,r)=>l*r>0?2*l*r/(l+r):0;let m0=Number.isFinite(p)&&ta>tp?tangent((a-p)/(ta-tp),v):v,m1=Number.isFinite(q)&&tq>tb?tangent(v,(q-b)/(tq-tb)):v;
+           m0=clamp(m0/v,0,2)*d;m1=clamp(m1/v,0,2)*d;const u2=u*u,u3=u2*u;return clamp((2*u3-3*u2+1)*a+(u3-2*u2+u)*m0+(-2*u3+3*u2)*b+(u3-u2)*m1,Math.min(a,b),Math.max(a,b));}
+          function continuousPair(a,b){if(!a||!b||b.ms<=a.ms||b.ms-a.ms>120)return false;const x=a.visual||{},y=b.visual||{};return ![x,y].some(v=>v.tableFalling||v.bridgeFalling||v.boxTransit||v.gardenFallLatched||v.oilSpin||v.jump>0)&&!!x.onBridge===!!y.onBridge&&x.gardenBranch===y.gardenBranch&&Math.hypot(a.vx||0,a.vy||0)<12&&Math.hypot(b.vx||0,b.vy||0)<12&&a.s*b.s>=0&&Math.hypot(b.x-a.x,b.y-a.y)<=Math.max(12,(Math.max(Math.abs(a.s),Math.abs(b.s))+40)*(b.ms-a.ms)/1000);}
+          function pose(frames,target,maxExtra=100,local=false)'''),
+           ('return {x:a.x+(b.x-a.x)*u,y:a.y+(b.y-a.y)*u,a:a.a+angle(b.a,a.a)*u,s:a.s+(b.s-a.s)*u,visual:blendVisual(a.visual,b.visual,u)};', '''const p=frames[i-1],q=frames[i+2],curved=continuousPair(a,b)&&continuousPair(p,a)&&continuousPair(b,q);const axis=k=>curved?smoothAxis(p[k],a[k],b[k],q[k],a.ms,b.ms,p.ms,q.ms,u):a[k]+(b[k]-a[k])*u;return {x:axis('x'),y:axis('y'),a:a.a+angle(b.a,a.a)*u,s:a.s+(b.s-a.s)*u,visual:blendVisual(a.visual,b.visual,u)};'''),
+           ('const yaw=span>0&&span<=.15?clamp(angle(l.a,prev.a)/span,-5,5):0;return {x:l.x+vx*dt,y:l.y+vy*dt,a:l.a+yaw*dt,s:l.s,visual:l.visual};','''const yaw=span>0&&span<=.15?clamp(angle(l.a,prev.a)/span,-5,5):0;
+           // Continue a measured turn only when three samples agree on direction and
+           // the car is actually moving. Falls, collisions and blocked cars stay linear.
+           const pp=frames[frames.length-3],before=pp&&prev?angle(prev.a,pp.a)/((prev.ms-pp.ms)/1000):0,move=Math.hypot(vx,vy);
+           if(!special&&continuousPair(pp,prev)&&continuousPair(prev,l)&&Math.abs(yaw)>.08&&yaw*before>0&&Math.abs(yaw-before)<2&&move>20&&Math.hypot(l.vx||0,l.vy||0)<12){const theta=yaw*(span+dt)*.5,cs=Math.cos(theta),sn=Math.sin(theta),scale=Math.sin(yaw*dt/2)/(yaw*dt/2||1);const x=vx*cs-vy*sn,y=vx*sn+vy*cs;vx=x*scale;vy=y*scale;}
+           return {x:l.x+vx*dt,y:l.y+vy*dt,a:l.a+yaw*dt,s:l.s,visual:l.visual};''')])
+           # Use exact existing strings; keep the obstacle and special-state guards.
+           edit('js/06-game-legacy.js',[("d.gameplayRevision==='R22E-D'","d.gameplayRevision==='R22E-E'"),("wireRevision:'R22E-D'","wireRevision:'R22E-E'"),("onlineUnsafePrediction(r,state.cars));","onlineUnsafePrediction(r,state.cars,wasPredicted?155:180));"),("function onlineUnsafePrediction(r,cars){","function onlineUnsafePrediction(r,cars,nearRadius=155){"),("Math.hypot(o.x-r.x,o.y-r.y)<155)||props.some","Math.hypot(o.x-r.x,o.y-r.y)<nearRadius)||props.some"),("if(unsafe)c.netUnsafeUntil=now+180;","if(unsafe)c.netUnsafeUntil=now+220;"),("speed:+v.speed.toFixed(1),phase:race.player.p,debtMs:debt},150)","speed:+v.speed.toFixed(1),phase:race.player.p,debtMs:debt,mode:race.player.netPrediction?'predict':'interpolate',leadMs:Math.round((race.player.netPoseMs??latest)-latest),snapshotAgeMs:Math.round(now-race.player.netAt)},150)")]);p=root/'js/06-game-legacy.js';p.write_text(p.read_text().replace('richiesto R22E-D.','richiesto R22E-E.'))
+           # Contact projection is presentation-only; smooth small offsets across frames
+           # without feeding them back into authoritative/predicted vehicle positions.
+           edit('js/21-online-netcode.js',[
+           ('function environmentPose(frames,target){', '''function smoothVisualSeparation(cars,dt){
+           const slots=[];
+           for(const c of cars){const p=c.netRender,old=c.netContactVisual;if(!p||!Number.isFinite(p.x)||!Number.isFinite(p.y)){c.netContactVisual=null;continue;}
+            // A stale render object may be reused; remove its old display-only offset.
+            if(old?.render===p){p.x-=old.x;p.y-=old.y;}
+            const key=[!!p.onBridge,p.gardenBranch||'',!!(p.jump>0),!!p.tableFalling,!!p.bridgeFalling,!!p.boxTransit,!!p.gardenFallLatched,!!c.done].join(':');
+            const prior=old?.key===key?old:{x:0,y:0};slots.push({c,p,key,x:p.x,y:p.y,prior});
+           }
+           const result=separateVisual(cars),elapsed=clamp(dt||0,0,.05),alpha=1-Math.exp(-elapsed*24);
+           for(const v of slots){const {c,p,key,prior}=v,dx=p.x-v.x,dy=p.y-v.y;const desired=limitOffset({x:dx,y:dy},3),change=limitOffset({x:(desired.x-prior.x)*alpha,y:(desired.y-prior.y)*alpha},90*elapsed);const off=limitOffset({x:prior.x+change.x,y:prior.y+change.y},3);
+            if(c.done||p.tableFalling||p.bridgeFalling||p.boxTransit||p.gardenFallLatched)off.x=off.y=0;
+            p.x=v.x+off.x;p.y=v.y+off.y;c.netContactVisual={...off,key,render:p};
+           }
+           return result;
+          }
+          function environmentPose(frames,target){'''),
+           ('groundPair,visualContact,separateVisual,environmentPose','groundPair,visualContact,separateVisual,smoothVisualSeparation,environmentPose')])
+           edit('js/06-game-legacy.js',[
+           ('const projected=Net.separateVisual(race.cars);','const projected=Net.smoothVisualSeparation(race.cars,dt);'),
+           ('c.netCameraRecovery=teleport;c.netPoseMs=null;','c.netCameraRecovery=teleport;c.netContactVisual=null;c.netPoseMs=null;'),
+           ('c.netX=undefined;c.netSpecialTarget=null;','c.netX=undefined;c.netContactVisual=null;c.netSpecialTarget=null;')])
+          R22EE_PATCH
+          python3 "$RUNNER_TEMP/r22ee-patch.py" server .
+          node --check server.js
+          node --check engine/js/27c-garden-engine-adapter.js
+          cat > verify-r22ee.cjs <<'R22EE_TEST'
+          'use strict';
+          const {test}=require('node:test'),a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+          const dir=process.env.TTR_RULES||path.join(__dirname,'server/engine/js'),ctx=vm.createContext({console,Math});ctx.window=ctx;
+          for(const f of ['01-core.js','27-garden-track.js','27a-garden-paving.js','27b-garden-rules.js','27c-garden-engine-adapter.js'])vm.runInContext(fs.readFileSync(path.join(dir,f),'utf8'),ctx,{filename:f});
+          const G=ctx.Garden,R=ctx.GardenRules,D=ctx.TTRGardenRules,B=G.shortcuts[0];
+          function trial({x=1766.98,y=992.87,prior=.775,latch=false,teleport=false,travel=560,mode='online',fall=.68}={}){const near=G.main.nearest({x,y}),angle=G.tangent(near.p),old={x:x-Math.cos(angle)*(teleport?200:3),y:y-Math.sin(angle)*(teleport?200:3)};const c={x,y,a:angle,id:0,p:B.entry+(B.exit-B.entry)*prior,routeStableP:B.entry+(B.exit-B.entry)*prior,speed:252,flags:[true,false,false],lapsCompleted:1,gardenBranch:B.id,gardenBranchT:prior,gardenBranchTravel:travel,gardenBranchSample:old,gardenBranchCredit:20,gardenEntryRoadP:B.entry,onBridge:true,gardenFall:fall,gardenFallLatched:latch,shortcutEntered:1,shortcutCompleted:0,width:27,length:42};const race={time:50,mode,player:c,cars:[c]},reasons=[];const ok=D.environment(c,old,1/60,race,(_,reason)=>reasons.push(reason),{sfx(){}});return {c,ok,race,reasons,near};}
+          test('Garden: report coordinates at 50.200 and 94.017, same road arm exits without shortcut credit',()=>{for(const opts of [{},{x:1754,y:1005.23,prior:.805}]){const r=trial(opts);a.equal(r.ok,true);a.equal(r.c.onBridge,false);a.equal(r.c.routeDecision,'garden-branch-exit-road');a.equal(r.c.shortcutCompleted,0);a.equal(r.c.shortcutFailed,1);a.equal(r.c.lapsCompleted,1);a.equal(r.race.bridgeEvents[0].kind,'exit-road');a.deepEqual(r.reasons,[]);a(Math.abs(R.diff(r.c.routeStableP,r.near.p))<.003);}});
+          test('Garden: teleport, insufficient prior deck traversal and latched fall cannot use exit-road',()=>{for(const opts of [{teleport:true,fall:.71},{travel:0,fall:.71},{latch:true,fall:.24},{prior:.35,fall:.71},{x:1650,y:1250,fall:.71}]){const r=trial(opts);a.notEqual(r.c.routeDecision,'garden-branch-exit-road',JSON.stringify(opts));a.equal(r.c.shortcutCompleted,0);a.equal(r.ok,false,JSON.stringify(opts));a.equal(r.reasons[0],'garden-bridge-fall');}});
+          test('Garden: CPU anticipates the exit and brakes, physical profile unchanged',()=>{const q=B.point(.73),prev=B.point(.72),c={...q,id:2,a:Math.atan2(q.y-prev.y,q.x-prev.x),speed:260,p:B.entry+.73*(B.exit-B.entry),routeStableP:B.entry+.73*(B.exit-B.entry),gardenBranch:B.id,gardenBranchT:.73,onBridge:true,lapsCompleted:1,width:27,length:42,profile:{max:265}};const ctl=D.drive(c,{time:20,mode:'online',cars:[c]}, {pace:.9,shortcut:.6},[]);a.equal(ctl.gas,false);a.equal(ctl.brake,true);a.equal(ctl.gardenSpeedControl,true);a.equal(c.profile.max,265);});
+          R22EE_TEST
+          TTR_RULES="$PWD/engine/js" node --test verify-r22ee.cjs
+
+      - name: Applica R22E-E2 - verifica curva dopo coltello
+        working-directory: ${{ runner.temp }}/r22c1
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in server.js engine.cjs engine/manifest.json engine/js/09d-race-collision-logic.js engine/js/27c-garden-engine-adapter.js engine/js/19-environment-events.js engine/js/06-game-legacy.js engine/js/16b-desk-drift-rules.js snapshot-wire.js engine/js/17b-bagno-sprint-rules.js engine/js/30b-season-rules.js; do
+            mkdir -p "$(dirname "$RUNNER_TEMP/r22ee2-baseline/$f")"
+            cp "$f" "$RUNNER_TEMP/r22ee2-baseline/$f"
+          done
+          cat > "$RUNNER_TEMP/r22ee2-patch.py" <<'R22EE2_PATCH'
+          from pathlib import Path
+          import sys,json,hashlib
+          mode=sys.argv[1]; root=Path(sys.argv[2]); path=root/('engine/js/06-game-legacy.js' if mode=='server' else 'js/06-game-legacy.js'); s=path.read_text()
+          def replace(a,b):
+           global s
+           assert s.count(a)==1,(a[:120],s.count(a));s=s.replace(a,b,1)
+          replace('function contactWithProp(c,o,previous=null){','''// R22E-E2: the knife grants a hop over jam, never a shortcut across the bend.
+          // Two directed, finite road cross-sections certify the actual swept path.
+          // Their half-width matches the existing 138u driving corridor plus 8u tolerance.
+          function knifeRouteBegin(c){
+           const near=nearestTrackWindow(c,points,.747,.035),prior=c.lastValidPosition;
+           const p=clamp(near.p-.006,.705,.741),fallback={...trackPoint(p),p,a:tangent(p),laps:c.lapsCompleted,flags:c.flags.slice(),mugApexPassed:!!c.mugApexPassed,elimDistance:c.elimDistance};
+           const safe=prior&&prior.laps===c.lapsCompleted&&prior.p>=.695&&prior.p<=.747?{...prior,flags:prior.flags.slice()}:fallback;
+           c.knifeRoute={lap:c.lapsCompleted,start:near.p,safe,gates:[false,false],missed:[false,false]};
+           ttrRaceSafety.bridgeLog(c,'knife-launch',{anchor:safe.p});
+          }
+          function knifeRouteStep(c,old,near){
+           const a=c.knifeRoute;if(!a)return 'none';
+           if(c.lapsCompleted!==a.lap){c.knifeRoute=null;return 'none';}
+           const step=Math.hypot(c.x-old.x,c.y-old.y),gates=[.805,.835];
+           for(let i=0;i<gates.length;i++){
+            const p=gates[i],q=trackPoint(p),angle=tangent(p),tx=Math.cos(angle),ty=Math.sin(angle);
+            const u=(old.x-q.x)*tx+(old.y-q.y)*ty,v=(c.x-q.x)*tx+(c.y-q.y)*ty;
+            if(u>=0&&v<0&&a.gates[i]&&Math.abs(near.p-p)<.025){const k=u/(u-v),x=old.x+(c.x-old.x)*k,y=old.y+(c.y-old.y)*k,lateral=-(x-q.x)*ty+(y-q.y)*tx;
+             if(Math.abs(lateral)<=146){for(let j=i;j<gates.length;j++){a.gates[j]=false;a.missed[j]=false;}}}
+            if(u<0&&v>=0){const k=-u/(v-u),x=old.x+(c.x-old.x)*k,y=old.y+(c.y-old.y)*k,lateral=-(x-q.x)*ty+(y-q.y)*tx;
+             if(step<=40&&Math.abs(lateral)<=146&&Math.abs(near.p-p)<.025&&(i===0||a.gates[i-1])){if(!a.gates[i])ttrRaceSafety.bridgeLog(c,'knife-gate',{gate:i+1,lateral:+lateral.toFixed(1)});a.gates[i]=true;a.missed[i]=false;}
+             else if(!a.gates[i])a.missed[i]=true;
+            }
+           }
+           // Returning to the approach is allowed. A verified crossing clears only
+           // after the full bend, not at landing. Collision/landing grace never grants a gate.
+           if(!c.jump&&near.distance<=138&&near.p>=.68&&near.p<a.start-.027){c.knifeRoute=null;return 'none';}
+           const missing=gates.findIndex((p,i)=>!a.gates[i]&&((near.p>=p+.018&&near.p<.995)||(near.p<.05&&a.missed[i])));
+           if(missing>=0&&near.distance<=138){
+            c.routeDecision={kind:'knife-curve-cut',gate:missing+1,gatePhase:gates[missing],candidatePhase:near.p,roadDistance:near.distance,airborne:!!c.jump};
+            c.routePinch={phase:a.safe.p,safe:a.safe};c.offtrackEntry=a.safe;
+            ttrRaceSafety.bridgeLog(c,'knife-curve-cut',{gate:missing+1,candidate:near.p});c.knifeRoute=null;return 'reject';
+           }
+           if(!c.jump&&a.gates.every(Boolean)&&near.distance<=138&&near.p>=.853&&near.p<.98){ttrRaceSafety.bridgeLog(c,'knife-curve-cleared');c.knifeRoute=null;}
+           return 'none';
+          }
+          function contactWithProp(c,o,previous=null){''')
+          replace('c.jump=1.13;c.jumpTotal=1.13;c.jumpCd=1.54;c.knifeCd=1.2;', 'c.jump=1.13;c.jumpTotal=1.13;c.jumpCd=1.54;c.knifeCd=1.2;if(isBreakfast())knifeRouteBegin(c);')
+          replace('const routeCheck=junctionContinuity(c,near,oldX,oldY,dt);',"if(isBreakfast()&&c.knifeRoute&&knifeRouteStep(c,{x:oldX,y:oldY},nearestTrack(c,points))==='reject'){recoverCar(c,'knife-curve-cut');continue;}\n const routeCheck=junctionContinuity(c,near,oldX,oldY,dt);")
+          replace("function recoverCar(c,reason='edge'){", "function recoverCar(c,reason='edge'){c.knifeRoute=null;")
+          if mode=='client':
+           replace("d.gameplayRevision==='R22E-E'","d.gameplayRevision==='R22E-E2'");replace("wireRevision:'R22E-E'","wireRevision:'R22E-E2'");s=s.replace('richiesto R22E-E.','richiesto R22E-E2.')
+          path.write_text(s)
+          if mode=='server':
+           p=root/'server.js';s=p.read_text();assert s.count("gameplayRevision:'R22E-E'")==2;s=s.replace("gameplayRevision:'R22E-E'","gameplayRevision:'R22E-E2'");p.write_text(s)
+           p=root/'engine/manifest.json';m=json.loads(p.read_text());m['modules']['06-game-legacy.js']=hashlib.sha256(path.read_bytes()).hexdigest();p.write_text(json.dumps(m,indent=2)+'\n')
+          R22EE2_PATCH
+          python3 "$RUNNER_TEMP/r22ee2-patch.py" server .
+          node --check server.js
+          node --check engine/js/06-game-legacy.js
+          cat > "$RUNNER_TEMP/r22ee2-knife.cjs" <<'R22EE2_TEST'
+          'use strict';
+          const {test}=require('node:test'),a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+          const dir=process.env.TTR_RULES||path.join(__dirname,'server/engine/js'),core=process.env.TTR_CORE||path.join(dir,'01-core.js'),K=require(core),points=Array.from({length:520},(_,i)=>K.trackPoint(i/520));
+          const src=fs.readFileSync(path.join(dir,'06-game-legacy.js'),'utf8');
+          const logs=[];const ctx=vm.createContext({points,trackPoint:K.trackPoint,tangent:K.tangent,nearestTrackWindow:K.nearestTrackWindow,clamp:(v,l,h)=>Math.max(l,Math.min(h,v)),ttrRaceSafety:{bridgeLog:(c,k,e)=>logs.push({k,e})}});
+          vm.runInContext(src.slice(src.indexOf('function knifeRouteBegin('),src.indexOf('function contactWithProp(')),ctx);
+          function road(p,offset=0){const q=K.trackPoint(p),t=K.tangent(p);return {x:q.x-Math.sin(t)*offset,y:q.y+Math.cos(t)*offset};}
+          function start(offset=0){logs.length=0;const p=.742,c={...road(p,offset),p,lap:0,lapsCompleted:1,flags:[true,true,true],mugApexPassed:true,elimDistance:500,jump:1.13,lastValidPosition:{...road(.735),p:.735,a:K.tangent(.735),laps:1,flags:[true,true,true],mugApexPassed:true,elimDistance:456}};ctx.knifeRouteBegin(c);return c;}
+          function move(c,to){const old={x:c.x,y:c.y};Object.assign(c,to);return ctx.knifeRouteStep(c,old,K.nearestTrack(c,points));}
+          function follow(c,from,to,offset=0){for(let p=from;p<=to+.00001;p+=.0006){const result=move(c,road(p,offset));if(result==='reject')return result;c.jump=Math.max(0,c.jump-1/60);}return 'none';}
+          function chord(c,end){const from={x:c.x,y:c.y},target=road(end),steps=Math.ceil(Math.hypot(target.x-from.x,target.y-from.y)/4.3);for(let i=1;i<=steps;i++){const u=i/steps;const result=move(c,{x:from.x+(target.x-from.x)*u,y:from.y+(target.y-from.y)*u});if(result==='reject')return result;c.jump=Math.max(0,c.jump-1/60);}return 'none';}
+          test('normal knife jump follows road, including inner and outer legal lines',()=>{for(const offset of [0,-100,100,-125,125]){const c=start(offset);a.equal(follow(c,.7426,.875,offset),'none',`offset ${offset}`);a.equal(c.knifeRoute,null,`offset ${offset}`);a.deepEqual([...new Set(logs.filter(e=>e.k==='knife-gate').map(e=>e.e.gate))],[1,2]);}});
+          test('direct cut across jam curve is rejected and restores pre-launch checkpoint',()=>{for(const end of [.85,.86,.87,.88,.90]){const c=start();const result=chord(c,end);a.equal(result,'reject',`end ${end}`);a.equal(c.routePinch.safe.p,.735);a.equal(c.routePinch.safe.laps,1);a.equal(c.routePinch.safe.elimDistance,456);a.equal(c.routeDecision.kind,'knife-curve-cut');}});
+          test('legitimate shallow inside line remains allowed',()=>{const c=start();a.equal(chord(c,.83),'none');a.equal(follow(c,.8306,.875),'none');a.equal(c.knifeRoute,null);});
+          test('land before bend does not clear gate and subsequent direct cut remains blocked',()=>{const c=start();a.equal(follow(c,.7426,.771),'none');c.jump=0;a(c.knifeRoute);a.equal(chord(c,.875),'reject');});
+          test('collision grace does not legalize a direct curve cut',()=>{const c=start();c.impactGrace=2;c.respawnGrace=.5;a.equal(chord(c,.88),'reject');});
+          test('ordinary route is unaffected; launch and recovery wired into the production update',()=>{a.equal(ctx.knifeRouteStep({},{},{p:.85,distance:0}),'none');a.match(src,/if\(isBreakfast\(\)\)knifeRouteBegin\(c\)/);a.match(src,/knifeRouteStep\(c,\{x:oldX,y:oldY\},nearestTrack\(c,points\)\)==='reject'\)\{recoverCar\(c,'knife-curve-cut'\);continue;\}/);a(src.indexOf("recoverCar(c,'knife-curve-cut')")<src.indexOf('const routeCheck=junctionContinuity(c,near,oldX,oldY,dt);'));a.match(src,/function recoverCar\(c,reason='edge'\)\{c.knifeRoute=null;/);});
+          R22EE2_TEST
+          TTR_RULES="$PWD/engine/js" node --test "$RUNNER_TEMP/r22ee2-knife.cjs"
+
+      - name: Applica R22E-E3 - traffico CPU e supporto spazzolino
+        working-directory: ${{ runner.temp }}/r22c1
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in server.js engine.cjs engine/manifest.json engine/js/09d-race-collision-logic.js engine/js/27c-garden-engine-adapter.js engine/js/19-environment-events.js engine/js/06-game-legacy.js engine/js/16b-desk-drift-rules.js snapshot-wire.js engine/js/17b-bagno-sprint-rules.js engine/js/30b-season-rules.js engine/js/17-bagno-sprint-track.js; do
+            mkdir -p "$(dirname "$RUNNER_TEMP/r22ee3-baseline/$f")"
+            cp "$f" "$RUNNER_TEMP/r22ee3-baseline/$f"
+          done
+          cat > "$RUNNER_TEMP/r22ee3-patch.py" <<'R22EE3_PATCH'
+          from pathlib import Path
+          import sys,json,hashlib
+          mode=sys.argv[1];root=Path(sys.argv[2]);js=root/('engine/js' if mode=='server' else 'js')
+          def edit(name,fn):
+           p=js/name;s=p.read_text();new=fn(s);assert new!=s,name;p.write_text(new)
+          def rep(s,a,b):
+           assert s.count(a)==1,(a[:120],s.count(a));return s.replace(a,b,1)
+          # Keep driver decisions and vehicle mechanics separate. Forward braking is never reverse.
+          helper='''// R22E-E3: honor AI throttle decisions offline as well as online.
+          // A short forward traffic prediction prevents repeated pushing of a slower car.
+          function cpuTrafficPace(c,ctl,cars,layerOf){
+           if(c.reverseRecovery>0)return ctl;
+           const speed=Math.max(0,c.speed||0),fx=Math.cos(c.a),fy=Math.sin(c.a);
+           let cap=Infinity;
+           if(!c.jump&&!c.bridgeTakeoff&&!c.bridgeFalling&&!c.bridgeMissActive&&!c.boxTransit&&!c.deskBridge&&!c.tableFalling){
+            for(const o of cars){
+             if(o===c||o.done||o.eliminated||o.tableFalling>0||o.bridgeFalling>0||o.boxTransit||o.deskBridge)continue;
+             const dx=o.x-c.x,dy=o.y-c.y,forward=dx*fx+dy*fy,side=-dx*fy+dy*fx;
+             if(forward<=0||forward>170||Math.abs(side)>85)continue;
+             if(Math.abs(layerOf(c)-layerOf(o))>15)continue;
+             const cos=Math.cos(o.a-c.a),sin=Math.sin(o.a-c.a),
+              halfL=((c.length||45)+(o.length||45)*Math.abs(cos)+(o.width||30)*Math.abs(sin))*.5,
+              halfW=((c.width||30)+(o.width||30)*Math.abs(cos)+(o.length||45)*Math.abs(sin))*.5;
+             const gap=forward-halfL,otherV=Math.max(0,(o.speed||0)*cos+(o.hitVX||0)*fx+(o.hitVY||0)*fy+(o.skidVX||0)*fx+(o.skidVY||0)*fy);
+             const closing=Math.max(0,speed+(c.hitVX||0)*fx+(c.hitVY||0)*fy-otherV);
+             const horizon=Math.min(.38,Math.max(.06,gap/Math.max(1,closing))),
+              otherSide=(o.speed||0)*sin-(o.hitVX||0)*fy+(o.hitVY||0)*fx-(o.skidVX||0)*fy+(o.skidVY||0)*fx,
+              ownSide=-(c.hitVX||0)*fy+(c.hitVY||0)*fx-(c.skidVX||0)*fy+(c.skidVY||0)*fx,
+              projectedSide=side+(otherSide-ownSide)*horizon;
+             // A clear adjacent lane remains free for overtaking. Only the swept overlap matters.
+             if(Math.abs(side)>halfW+3&&Math.abs(projectedSide)>halfW+3&&Math.sign(side)===Math.sign(projectedSide))continue;
+             if(gap>Math.max(18,closing*.32+closing*closing/650+8))continue;
+             const desired=Math.max(0,Math.min(otherV+(gap-8)*2.1,Math.sqrt(Math.max(0,otherV*otherV+2*320*Math.max(0,gap-8)))));
+             cap=Math.min(cap,desired);
+            }
+           }
+           const trafficBrake=speed>cap+5,trafficCoast=speed>=cap-2;
+           const brake=speed>7&&(!!ctl.brake||trafficBrake);
+           const gas=!brake&&!ctl.brake&&!trafficCoast&&!!ctl.gas;
+           return {...ctl,gas,brake,reverseActive:false,reverseDenied:false};
+          }
+          '''
+          def legacy(s):
+           s=rep(s,'function inputFor(c){',helper+'function inputFor(c){')
+           a=" const ctl=inputForBase(c),human=race.mode==='online'?!!onlineSession?.members[c.id]:c===race.player;"
+           s=rep(s,a,a+'''
+           // Keep the existing ramp launch/flight control; no new braking in a committed jump.
+           if(!human&&Array.isArray(race.cars)&&!(c.reverseRecovery>0)&&['colazione-turbo','bagno-sprint','playroom-panic'].includes(race.trackId)&&!c.bridgeTakeoff&&!(c.jump>0))return cpuTrafficPace(c,ctl,race.cars,o=>Base.contactHeight(o,collisionSurface(o)));
+          ''')
+           # all offline and online clients: don't replace the brush's own centring plan with generic surface avoidance.
+           if ' // The mandatory narrow toothbrush already has its own hazard-aware driver.' in s:
+            s=rep(s,"if(race.mode==='online'&&isBath()&&!onlineSession?.members[c.id]&&!c.onBridge)","if(isBath()&&(race.mode==='online'?!onlineSession?.members[c.id]:c!==race.player)&&!c.onBridge)")
+           else:
+            s=rep(s,'function inputForBase(c){const ctl=ttrRaceDrivers.inputFor(c);',"function inputForBase(c){const ctl=ttrRaceDrivers.inputFor(c);if(isBath()&&(race.mode==='online'?!onlineSession?.members[c.id]:c!==race.player)&&!c.onBridge){const p=c.routeStableP??c.p;if(p>D.brush.start-.065&&p<D.brush.end+.008)return ctl;}")
+           # Avoid another attempt in the same lap after an actual bath shortcut fall; player unaffected.
+           s=rep(s,' const result=ttrRaceSafety.recoverCar(c,reason);', ''' const result=ttrRaceSafety.recoverCar(c,reason);
+           if(isBath()&&(race.mode==='online'?!onlineSession?.members[c.id]:c!==race.player)){
+            if(reason==='bath-shortcut-fall'||reason==='bath-shortcut-cut'||reason==='bath-water'){
+             c.deskTry=false;c.bathChoicePending=false;c.deskChoiceVisit=(race.elim?.round||0)+':'+c.lapsCompleted;c.aiPassUntil=0;c.aiPassCooldown=race.time+4;
+            }
+           }
+          ''')
+           # Preserve the penalty, but attach the actual reason to the report (not a stale orange-route flag).
+           s=rep(s,"if(a.elapsed>3.5){ttrRaceSafety.bridgeLog(c,'illegal-return'", "if(a.elapsed>3.5){c.routeDecision={kind:'breakfast-bridge-illegal-return',mainP:main.p,roadDistance:main.distance,anchor:a.safe.p,elapsed:a.elapsed,travel:a.travel};ttrRaceSafety.bridgeLog(c,'illegal-return'")
+           if mode=='client':
+            s=rep(s,"d.gameplayRevision==='R22E-E2'","d.gameplayRevision==='R22E-E3'");s=rep(s,"wireRevision:'R22E-E2'","wireRevision:'R22E-E3'");s=s.replace('richiesto R22E-E2.','richiesto R22E-E3.')
+           return s
+          edit('06-game-legacy.js',legacy)
+          # One shared brush support envelope for physics and rendering. Only +4u beyond previous support.
+          def brush(s):
+           s=rep(s,'Math.abs(q.side)>brushRampHalf(q.u)+3','Math.abs(q.side)>brushLimit(c,q.u)')
+           s=rep(s,'function brushLimit(c,u){return brushRampHalf(u)+4;}','function brushLimit(c,u){return brushRampHalf(u)+8;}')
+           return s
+          edit('17-bagno-sprint-track.js',brush)
+          def bath(s):
+           # Apply early centreline steering on the brush in every mode; retain stricter online speed cap.
+           if "race.mode==='online'?.065:.045" in s:
+            s=rep(s,"race.mode==='online'?.065:.045",'.065')
+            s=rep(s,"race.mode==='online'?(q.u+.33)/.24:(q.u+.28)/.21",'(q.u+.33)/.24')
+           else:
+            s=rep(s,"race.mode==='online'?.035:.045",'.065')
+            s=rep(s,"race.mode==='online'?(q.u+.20)/.16:(q.u+.28)/.21",'(q.u+.33)/.24')
+           # alignment safety after all hard-level gains (including offline); no extra speed cap when aligned offline.
+           a='  const brake=c.speed>desired+(brushApproach?5:12)&&c.speed>(brushApproach?8:70);'
+           s=rep(s,a,'''  if(brushApproach){const z=D.brushContact(c),heading=Math.abs(K.angleDiff(c.a,brushAxis)),off=Math.abs(z.side);const safe=off>38||heading>.45?125:off>20||heading>.22?165:Infinity;desired=Math.min(desired,safe,c.bathRejoinUntil>race.time?150:Infinity);}
+            if(c.onBridge||c.deskTry){const z=D.shortcutNearest(c);if(Math.abs(d)>.28||z.distance>28)desired=Math.min(desired,145);}
+          '''+a)
+           return s
+          edit('17b-bagno-sprint-rules.js',bath)
+          if mode=='server':
+           p=root/'server.js';s=p.read_text();assert s.count("gameplayRevision:'R22E-E2'")==2;p.write_text(s.replace("gameplayRevision:'R22E-E2'","gameplayRevision:'R22E-E3'"));p=root/'engine/manifest.json';m=json.loads(p.read_text());
+           for n in ['06-game-legacy.js','17-bagno-sprint-track.js','17b-bagno-sprint-rules.js']:m['modules'][n]=hashlib.sha256((js/n).read_bytes()).hexdigest()
+           p.write_text(json.dumps(m,indent=2)+'\n')
+          R22EE3_PATCH
+          python3 "$RUNNER_TEMP/r22ee3-patch.py" server .
+          for f in engine/js/06-game-legacy.js engine/js/17-bagno-sprint-track.js engine/js/17b-bagno-sprint-rules.js server.js; do node --check "$f"; done
+          cat > "$RUNNER_TEMP/r22ee3-traffic.cjs" <<'R22EE3_TEST'
+          'use strict';
+          const {test}=require('node:test'),a=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+          const root=process.env.TTR_RULES||path.resolve('engine/js');
+          const ctx=vm.createContext({console});ctx.window=ctx;
+          for(const f of ['01-core.js','17-bagno-sprint-track.js','17b-bagno-sprint-rules.js'])vm.runInContext(fs.readFileSync(path.join(root,f),'utf8'),ctx,{filename:f});
+          const src=fs.readFileSync(path.join(root,'06-game-legacy.js'),'utf8'),begin=src.indexOf('function cpuTrafficPace('),end=src.indexOf('\nfunction inputFor(c){',begin);a(begin>=0&&end>begin);vm.runInContext(src.slice(begin,end),ctx);
+          const K=ctx.TTRCore,D=ctx.TTRBathTrack,R=ctx.TTRBathRules;
+          const car=(v={})=>({id:0,x:0,y:0,a:0,p:0,speed:210,profile:{max:257,acc:130},width:27.235,length:40.874,jump:0,jumpCd:0,flags:[true,true,true],lapsCompleted:0,...v});
+          const ctrl={steer:0,gas:true,brake:false};const pace=(c,others=[],ctl=ctrl)=>ctx.cpuTrafficPace(c,ctl,[c,...others],o=>o.height||0);
+          test('AI honors braking and coasting even in offline mode; reverse is explicit only',()=>{const c=car();a.equal(pace(c,[],{...ctrl,brake:true}).brake,true);a.equal(pace(c,[],{...ctrl,gas:false}).gas,false);a.equal(pace({...c,speed:0},[],{...ctrl,brake:true}).brake,false);a.equal(pace({...c,reverseRecovery:1},[],{...ctrl,brake:true}).brake,true);});
+          test('slow leader in swept lane induces braking; clear passing lane and different height do not',()=>{const c=car(),o=car({id:1,x:58,speed:80});a.equal(pace(c,[o]).brake,true);a.equal(pace(c,[{...o,y:75}]).gas,true);a.equal(pace(c,[{...o,height:60}]).gas,true);a.equal(pace(c,[{...o,x:-45}]).gas,true);a.equal(pace(c,[{...o,speed:255}]).gas,true);});
+          test('approaching stopped traffic never selects reverse even after 180 frames',()=>{const c=car({speed:70}),o=car({id:1,x:50,speed:0});let brake=0;for(let i=0;i<180;i++){const ctl=pace(c,[o]);if(ctl.brake)brake++;c.speed=K.stepDriveSpeed(c.speed,ctl,1/60,c.profile);a(c.speed>=0);c.x+=c.speed/60;}a(brake>0);a(c.x<o.x);a(c.speed<8);});
+          test('human path retains the original reverse adapter; only selected CPU modes use pacing',()=>{a.match(src,/if\(!human&&[^\n]+return cpuTrafficPace/);a.match(src,/const requested=human\?!!ctl\.brake:c\.reverseRecovery>0/);a.match(src,/K\.reverseOnlyControl\(c\.speed/);});
+          function brushAt(u,side){const {P,Q,length:L}=D.brush;return {x:P.x+(Q.x-P.x)*u-(Q.y-P.y)/L*side,y:P.y+(Q.y-P.y)*u+(Q.x-P.x)/L*side};}
+          const SND={sfx(){}};function check(c,old){let failures=[];const ok=R.environment(c,old,1/60,{time:37.083,player:c},(_,reason)=>failures.push(reason),SND);return {ok,failures};}
+          test('recorded near-edge brush coordinates keep physical and visual support, no teleport',()=>{const c=car({x:2423.19,y:597.57,p:.22956069236119436,routeStableP:.22956069236119436,speed:242,bathBrushOff:.15,a:Math.atan2(D.brush.Q.y-D.brush.P.y,D.brush.Q.x-D.brush.P.x)});const q=D.brushContact(c);a(Math.abs(q.side)>D.brushRampHalf(q.u)+4);a(D.brushSupported(c));a(D.brushPose(c).above);const x=c.x,y=c.y;const res=check(c,{x:2419.3,y:596.1});a(res.ok,JSON.stringify(res));a.equal(c.bathBrushOff,0);a.equal(c.x,x);a.equal(c.y,y);});
+          test('a real departure from the brush still fails; no height outside support',()=>{const p=(D.brush.start+D.brush.end)/2,c=car({...brushAt(.50,90),p,routeStableP:p,bathBrushOff:.15});a(!D.brushSupported(c));a(!D.brushPose(c).above);const res=check(c,{x:c.x-2,y:c.y});a.equal(res.ok,false);a.equal(res.failures[0],'bath-toothbrush-fall');});
+          test('support and visual elevation use the same boundary across the narrow deck',()=>{for(const u of [.14,.25,.398,.5,.75,.9,.95])for(const offset of [-.01,.01]){const p=D.brush.start+(D.brush.end-D.brush.start)*u;const c=car({...brushAt(u,D.brushLimit(null,u)+offset),p,routeStableP:p});a.equal(D.brushSupported(c),D.brushPose(c).above,`${u}/${offset}`);}});
+          test('bath CPU is aligned earlier offline too; reattempt after a true failure remains disabled',()=>{const b=fs.readFileSync(path.join(root,'17b-bagno-sprint-rules.js'),'utf8');a.match(b,/brushApproach=!c\.onBridge&&p>D\.brush\.start-\(\.065\)/);a.match(src,/if\(reason==='bath-shortcut-fall'\|\|reason==='bath-shortcut-cut'\|\|reason==='bath-water'\)/);a.match(src,/c\.deskChoiceVisit=\(race\.elim\?\.round\|\|0\)\+':'\+c\.lapsCompleted/);});
+
+          test('Market keeps its dedicated pacing rather than a generic traffic stop',()=>{a.match(src,/\['colazione-turbo','bagno-sprint','playroom-panic'\]\.includes\(race.trackId\)/);});
+          R22EE3_TEST
+          TTR_RULES="$PWD/engine/js" node --test "$RUNNER_TEMP/r22ee3-traffic.cjs" "$RUNNER_TEMP/r22ee2-knife.cjs"
+          if test -f verify-circuits.cjs; then node --test verify-circuits.cjs; fi
+
       - name: Test mirati R22E-A - collisioni e telemetria 12 circuiti
         working-directory: ${{ runner.temp }}/r22c1
         run: node --test verify-r22e.cjs
@@ -614,7 +940,7 @@ jobs:
           node - "$RUNNER_TEMP/r22d3-health.json" <<'NODE'
           const a=require('node:assert/strict'),h=require(process.argv[2]);
           a.equal(h.ok,true);a.equal(h.release,'R22C.1-candidate');
-          a.equal(h.hostingRevision,'R22C.1-candidate');a.equal(h.gameplayRevision,'R22E-D');a.equal(h.wsAdmission.revision,'R22D.3-origin-guard');
+          a.equal(h.hostingRevision,'R22C.1-candidate');a.equal(h.gameplayRevision,'R22E-E3');a.equal(h.wsAdmission.revision,'R22D.3-origin-guard');
           a.equal(h.engine,'R22C.1-engine-candidate');a.equal(h.protocol,'ttr-r16a-2');
           a.equal(h.tracks.length,12);a.equal(h.vehicles,20);a.equal(h.tickHz,60);a.equal(h.snapshotHz,20);a.equal(h.limits.activeRaces,1);
           NODE
@@ -656,24 +982,24 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = 'refs/heads/deploy-r22c1'
-          for f in server.js engine.cjs engine/manifest.json engine/js/09d-race-collision-logic.js engine/js/27c-garden-engine-adapter.js engine/js/19-environment-events.js engine/js/06-game-legacy.js engine/js/16b-desk-drift-rules.js snapshot-wire.js engine/js/17b-bagno-sprint-rules.js engine/js/30b-season-rules.js; do
-            base="$RUNNER_TEMP/r22ed-baseline/$f"
+          for f in server.js engine.cjs engine/manifest.json engine/js/09d-race-collision-logic.js engine/js/27c-garden-engine-adapter.js engine/js/19-environment-events.js engine/js/06-game-legacy.js engine/js/16b-desk-drift-rules.js snapshot-wire.js engine/js/17b-bagno-sprint-rules.js engine/js/30b-season-rules.js engine/js/17-bagno-sprint-track.js; do
+            base="$RUNNER_TEMP/r22ee-baseline/$f"
             patched="$RUNNER_TEMP/r22c1/$f"
-            if ! cmp -s "$f" "$base" && ! cmp -s "$f" "$patched"; then
-              echo "::error::File divergente da R22E-C/D: $f; installazione annullata."
+            if ! cmp -s "$f" "$base" && ! cmp -s "$f" "$RUNNER_TEMP/r22ee2-baseline/$f" && ! cmp -s "$f" "$RUNNER_TEMP/r22ee3-baseline/$f" && ! cmp -s "$f" "$patched"; then
+              echo "::error::File divergente da R22E-D/E/E2/E3: $f; installazione annullata."
               exit 1
             fi
           done
-          for f in server.js engine.cjs engine/manifest.json engine/js/09d-race-collision-logic.js engine/js/27c-garden-engine-adapter.js engine/js/19-environment-events.js engine/js/06-game-legacy.js engine/js/16b-desk-drift-rules.js snapshot-wire.js engine/js/17b-bagno-sprint-rules.js engine/js/30b-season-rules.js; do
+          for f in server.js engine.cjs engine/manifest.json engine/js/09d-race-collision-logic.js engine/js/27c-garden-engine-adapter.js engine/js/19-environment-events.js engine/js/06-game-legacy.js engine/js/16b-desk-drift-rules.js snapshot-wire.js engine/js/17b-bagno-sprint-rules.js engine/js/30b-season-rules.js engine/js/17-bagno-sprint-track.js; do
             cp "$RUNNER_TEMP/r22c1/$f" "$f"
             git add -- "$f"
           done
           if git diff --cached --quiet; then
-            echo 'Patch R22E-D gia installata.'
+            echo 'Patch R22E-E3 gia installata.'
           else
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git commit -m 'R22E-D: rientro Garage su carreggiata valida'
+            git commit -m 'R22E-E3: traffico CPU, supporto Bagno e continuita traiettorie'
             git push origin HEAD:refs/heads/deploy-r22c1
           fi
-          echo 'Server R22E-D pronto per il deploy Altare.'
+          echo 'Server R22E-E3 pronto per il deploy Altare.'
